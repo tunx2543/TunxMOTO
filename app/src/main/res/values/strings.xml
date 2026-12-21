@@ -1,0 +1,24 @@
+<resources>
+    <string name="app_name">MotoTune</string>
+    <string name="tagline">สตูดิโอจำลองและปรับแต่งเครื่องยนต์</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_tune">จูนเครื่อง</string>
+    <string name="nav_parts">อะไหล่</string>
+    <string name="nav_assembly">ประกอบ</string>
+    <string name="nav_dyno">ไดโน</string>
+    <string name="nav_garage">ความเสี่ยง</string>
+
+    <!-- General -->
+    <string name="cd_engine_hero">ภาพตัดขวางเครื่องยนต์มอเตอร์ไซค์สมรรถนะสูง</string>
+    <string name="cd_dyno_bay">ห้องทดสอบไดโนมอเตอร์ไซค์</string>
+    <string name="cd_live_cutaway">แบบจำลองการทำงานลูกสูบและวาล์วแบบเรียลไทม์</string>
+    <string name="cd_dyno_chart">กราฟแรงม้าและแรงบิดจากการทดสอบไดโน</string>
+    <string name="cd_tachometer">มาตรวัดรอบเครื่องยนต์</string>
+    <string name="cd_reset_stock">รีเซ็ตเป็นค่าเดิมโรงงาน</string>
+    <string name="cd_save_build">บันทึกสเปกเครื่องยนต์</string>
+    <string name="cd_delete_build">ลบสเปกเครื่องยนต์</string>
+    <string name="cd_expand_section">ขยายหรือย่อหมวดหมู่</string>
+    <string name="cd_apply_autofix">แก้ไขความเสี่ยงอัตโนมัติ</string>
+    <string name="cd_copy_part_code">คัดลอกรหัสอะไหล่</string>
+</resources>
