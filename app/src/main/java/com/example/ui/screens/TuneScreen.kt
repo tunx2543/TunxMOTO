@@ -267,23 +267,33 @@ fun TuneScreen(
         }
     }
 
+    fun handleBinUri(uri: Uri) {
+        runCatching {
+            val name = readDisplayName(uri, "ecu_dump.bin")
+            val bytes = readBoundedBytes(uri, BinFileInspector.MAX_INSPECT_BYTES)
+            name to bytes
+        }.onSuccess { (name, bytes) ->
+            when {
+                bytes == null -> onNotify("ไม่สามารถเปิดไฟล์ .BIN ได้ กรุณาลองย้ายไฟล์ไว้ในโฟลเดอร์ Download")
+                bytes.isEmpty() -> onNotify("ไฟล์ว่างเปล่า (0 bytes) ไม่สามารถตรวจสอบได้")
+                else -> onInspectBinFile(name, bytes)
+            }
+        }.onFailure {
+            onNotify("อ่านไฟล์ .BIN ไม่สำเร็จ")
+        }
+    }
+
     val pickBinLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            runCatching {
-                val name = readDisplayName(uri, "ecu_dump.bin")
-                val bytes = readBoundedBytes(uri, BinFileInspector.MAX_INSPECT_BYTES)
-                name to bytes
-            }.onSuccess { (name, bytes) ->
-                if (bytes == null) {
-                    onNotify("ไม่สามารถเปิดไฟล์ .BIN ได้")
-                } else {
-                    onInspectBinFile(name, bytes)
-                }
-            }.onFailure {
-                onNotify("อ่านไฟล์ .BIN ไม่สำเร็จ")
-            }
+        if (uri != null) handleBinUri(uri)
+    }
+
+    val pickBinFileManagerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            result.data?.data?.let { uri -> handleBinUri(uri) }
         }
     }
 
@@ -508,6 +518,30 @@ fun TuneScreen(
                     onToggleReplayPlay = onToggleReplayPlayback,
                     onPickBinFile = {
                         pickBinLauncher.launch(arrayOf("*/*"))
+                    },
+                    onPickBinViaFileManager = {
+                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf(
+                                    "application/octet-stream",
+                                    "application/x-binary",
+                                    "application/macbinary",
+                                    "application/x-bin",
+                                    "*/*"
+                                )
+                            )
+                            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                        }
+                        runCatching {
+                            pickBinFileManagerLauncher.launch(
+                                Intent.createChooser(intent, "เลือกแอปจัดการไฟล์เพื่อเปิด .BIN")
+                            )
+                        }.onFailure {
+                            pickBinLauncher.launch(arrayOf("*/*"))
+                        }
                     },
                     onNotify = onNotify
                 )

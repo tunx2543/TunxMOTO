@@ -97,6 +97,7 @@ fun LiveObdSection(
     onSeekReplay: (Int) -> Unit,
     onToggleReplayPlay: () -> Unit,
     onPickBinFile: () -> Unit,
+    onPickBinViaFileManager: () -> Unit = onPickBinFile,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -535,7 +536,8 @@ fun LiveObdSection(
 
         BinInspectorCard(
             session = session,
-            onPickBinFile = onPickBinFile
+            onPickBinFile = onPickBinFile,
+            onPickBinViaFileManager = onPickBinViaFileManager
         )
 
         // 5. Pinout Wiring Guides

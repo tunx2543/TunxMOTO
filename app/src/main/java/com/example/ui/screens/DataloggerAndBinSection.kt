@@ -265,6 +265,7 @@ fun DataloggerCard(
 fun BinInspectorCard(
     session: DiagnosticSessionState,
     onPickBinFile: () -> Unit,
+    onPickBinViaFileManager: () -> Unit = onPickBinFile,
     modifier: Modifier = Modifier
 ) {
     val result = session.binInspection
@@ -302,6 +303,30 @@ fun BinInspectorCard(
                 Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("เลือกไฟล์ .BIN จากเครื่อง", maxLines = 1)
+            }
+
+            OutlinedButton(
+                onClick = onPickBinViaFileManager,
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bin_pick_alt_btn"),
+                border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TelemetryCyan)
+            ) {
+                Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(17.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("เปิดผ่านแอปจัดการไฟล์อื่น (ถ้าหาไม่เจอ)", maxLines = 1)
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = ChassisSurfaceHigh.copy(alpha = 0.65f)
+            ) {
+                Text(
+                    text = "💡 หากไม่เห็นไฟล์ .BIN: กดเมนู ☰ มุมซ้ายบน → เลือกที่จัดเก็บข้อมูลภายใน → Download (หลีกเลี่ยงโฟลเดอร์ Android/data และแตกไฟล์ .zip/.rar ก่อนเปิด)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
             }
 
             if (result != null) {
