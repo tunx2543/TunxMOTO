@@ -55,6 +55,13 @@ class EnginePhysicsCalculatorTest {
         assertTrue("Aero tuck should beat upright top speed", tucked.topSpeedKmh > upright.topSpeedKmh)
         assertTrue("Heavier rider should accelerate slower", heavyRider.time400mSec > upright.time400mSec)
         assertTrue("Should generate realistic telemetry samples", tucked.samples.size >= 15)
+        assertEquals(tucked.topSpeedKmh * SpeedTestSimulator.SPEEDO_OVERREAD_FACTOR, tucked.topSpeedSpeedoKmh, 0.05f)
+
+        val w125Sim = EnginePhysicsCalculator.calculate(EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125))
+        val w125Speed = SpeedTestSimulator.simulate(w125Sim, SpeedTestSimulator.defaultConditionsFor(w125Sim.platform))
+        assertTrue("Calibrated Wave 125i half-tuck should reach >= 100 km/h GPS (was ${w125Speed.topSpeedKmh})", w125Speed.topSpeedKmh >= 100f)
+        assertTrue("Wave 125i 0-100 time should be populated", w125Speed.time0To100Sec != null)
+        assertTrue("Speedometer readout should exceed GPS speed", w125Speed.topSpeedSpeedoKmh > w125Speed.topSpeedKmh)
     }
 
     @Test

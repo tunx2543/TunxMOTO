@@ -19,12 +19,20 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Air
+import androidx.compose.material.icons.rounded.GpsFixed
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Warning
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -91,15 +99,38 @@ fun DynoScreen(
     onStartSpeed: () -> Unit,
     onStopSpeed: () -> Unit,
     onUpdateSpeedConditions: ((SpeedTestConditions) -> SpeedTestConditions) -> Unit,
+    onStartRealGps: () -> Unit,
+    onStopRealGps: () -> Unit,
+    onArmRealGps: () -> Unit,
+    onBuildGpsCsv: () -> String,
+    onNotify: (String) -> Unit,
     onGoToRisks: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    var pendingGpsCsv by remember { mutableStateOf("") }
+    val saveGpsCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null && pendingGpsCsv.isNotEmpty()) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(pendingGpsCsv.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                onNotify("บันทึกไฟล์ผลวิ่ง GPS จริง (.CSV) เรียบร้อยแล้ว")
+            }.onFailure {
+                onNotify("บันทึกไฟล์ GPS CSV ไม่สำเร็จ")
+            }
+        }
+    }
+
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Segmented Mode Switcher: Dyno vs Speed / Drag Test
+        // Segmented Mode Switcher: Dyno | Sim Speed | Real GPS
         item {
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
@@ -109,7 +140,7 @@ fun DynoScreen(
                 SegmentedButton(
                     selected = uiState.testMode == TestMode.DYNO,
                     onClick = { onSelectTestMode(TestMode.DYNO) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                     colors = SegmentedButtonDefaults.colors(
                         activeContainerColor = RacingOrangeContainer,
                         activeContentColor = RacingOrange,
@@ -119,13 +150,13 @@ fun DynoScreen(
                     modifier = Modifier.testTag("mode_dyno")
                 ) {
                     Icon(Icons.Rounded.Timeline, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("ไดโนเทส (HP / Nm)", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.width(4.dp))
+                    Text("ไดโนเทส", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
                 SegmentedButton(
                     selected = uiState.testMode == TestMode.SPEED,
                     onClick = { onSelectTestMode(TestMode.SPEED) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
                     colors = SegmentedButtonDefaults.colors(
                         activeContainerColor = TelemetryCyanContainer,
                         activeContentColor = TelemetryCyan,
@@ -135,16 +166,42 @@ fun DynoScreen(
                     modifier = Modifier.testTag("mode_speed")
                 ) {
                     Icon(Icons.Rounded.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("เทสความเร็ว / แดร็ก", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.width(4.dp))
+                    Text("จำลองวิ่ง", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                SegmentedButton(
+                    selected = uiState.testMode == TestMode.REAL_GPS,
+                    onClick = { onSelectTestMode(TestMode.REAL_GPS) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = RacingOrangeContainer,
+                        activeContentColor = RacingOrange,
+                        inactiveContainerColor = ChassisSurface,
+                        inactiveContentColor = TextSecondary
+                    ),
+                    modifier = Modifier.testTag("mode_real_gps")
+                ) {
+                    Icon(Icons.Rounded.GpsFixed, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("GPS จริง", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
         }
 
-        if (uiState.testMode == TestMode.DYNO) {
-            dynoModeItems(uiState, onStartDyno, onStopDyno, onGoToRisks)
-        } else {
-            speedModeItems(uiState, onStartSpeed, onStopSpeed, onUpdateSpeedConditions)
+        when (uiState.testMode) {
+            TestMode.DYNO -> dynoModeItems(uiState, onStartDyno, onStopDyno, onGoToRisks)
+            TestMode.SPEED -> speedModeItems(uiState, onStartSpeed, onStopSpeed, onUpdateSpeedConditions)
+            TestMode.REAL_GPS -> realGpsModeItems(
+                uiState = uiState,
+                onStartRealGps = onStartRealGps,
+                onStopRealGps = onStopRealGps,
+                onArmRealGps = onArmRealGps,
+                onExportGpsCsv = {
+                    pendingGpsCsv = onBuildGpsCsv()
+                    saveGpsCsvLauncher.launch("mototune_gps_${uiState.simulation.platform.id}.csv")
+                },
+                onNotify = onNotify
+            )
         }
     }
 }
@@ -374,7 +431,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dynoModeItems(
                     isRunning = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(248.dp)
                 )
             }
         }
@@ -448,26 +505,43 @@ private fun androidx.compose.foundation.lazy.LazyListScope.speedModeItems(
                     }
                 }
 
-                // Giant Speed Digital Readout
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = String.format("%.1f", showSpeed),
-                        fontFamily = DisplayFontFamily,
-                        fontSize = 54.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (live.isRunning) TelemetryCyan else Color.White
-                    )
-                    Text(
-                        text = "km/h",
-                        fontFamily = MonoFontFamily,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = RacingOrange,
-                        modifier = Modifier.padding(bottom = 10.dp)
-                    )
+                // Giant Speed Digital Readout (GPS True + Dashboard Speedo Comparison)
+                val showSpeedo = com.example.domain.SpeedTestSimulator.gpsToSpeedoKmh(showSpeed)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = String.format("%.1f", showSpeed),
+                            fontFamily = DisplayFontFamily,
+                            fontSize = 54.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (live.isRunning) TelemetryCyan else Color.White
+                        )
+                        Text(
+                            text = "km/h GPS",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = RacingOrange,
+                            modifier = Modifier.padding(bottom = 11.dp)
+                        )
+                    }
+                    Surface(
+                        color = ChassisSurfaceHigh,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = "เทียบหน้าปัดไมล์รถ ~${showSpeedo.roundToInt()} km/h (+9.5% ไมล์อ่อนโรงงาน)",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TelemetryCyan,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
                 }
 
                 // RPM progress bar
@@ -543,7 +617,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.speedModeItems(
                     )
                     TelemetryStatChip(
                         label = "0–100 km/h",
-                        value = res.time0To100Sec?.let { "${EnginePhysicsCalculator.format2(it)} s" } ?: "ไม่ถึง 100",
+                        value = res.time0To100Sec?.let { "${EnginePhysicsCalculator.format2(it)} s" } ?: "ไม่ถึง GPS",
+                        subText = if (res.time0To100Sec == null) "ไมล์รถ ~${res.topSpeedSpeedoKmh.roundToInt()} km/h" else "วัดจริง GPS",
                         accent = TelemetryCyan,
                         modifier = Modifier.weight(1f)
                     )
@@ -558,14 +633,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.speedModeItems(
                     TelemetryStatChip(
                         label = "0–200 ม.",
                         value = "${EnginePhysicsCalculator.format2(res.time200mSec)} s",
-                        subText = "เข้าเส้น ${res.trap200mKmh.roundToInt()} km/h",
+                        subText = "GPS ${res.trap200mKmh.roundToInt()} · ไมล์ ~${res.trap200mSpeedoKmh.roundToInt()}",
                         accent = RacingOrange,
                         modifier = Modifier.weight(1f)
                     )
                     TelemetryStatChip(
                         label = "0–400 ม. (1/4mi)",
                         value = "${EnginePhysicsCalculator.format2(res.time400mSec)} s",
-                        subText = "เข้าเส้น ${res.trap400mKmh.roundToInt()} km/h",
+                        subText = "GPS ${res.trap400mKmh.roundToInt()} · ไมล์ ~${res.trap400mSpeedoKmh.roundToInt()}",
                         accent = RacingOrange,
                         modifier = Modifier.weight(1f)
                     )
@@ -574,7 +649,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.speedModeItems(
                     TelemetryStatChip(
                         label = "0–1,000 ม. (1 กม.)",
                         value = "${EnginePhysicsCalculator.format2(res.time1000mSec)} s",
-                        subText = "เข้าเส้น ${res.trap1000mKmh.roundToInt()} km/h",
+                        subText = "GPS ${res.trap1000mKmh.roundToInt()} · ไมล์ ~${res.trap1000mSpeedoKmh.roundToInt()}",
                         accent = TelemetryCyan,
                         modifier = Modifier.weight(1f)
                     )
@@ -604,11 +679,17 @@ private fun androidx.compose.foundation.lazy.LazyListScope.speedModeItems(
                     Text("วิเคราะห์ท็อปสปีดและแรงต้านอากาศเชิงลึก", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                 }
                 Text(
-                    text = "ท็อปสปีดจริง ${String.format("%.1f", res.topSpeedKmh)} km/h @ ${res.topSpeedRpm} RPM (${if (platform.drivetrain.isCvt) "CVT" else "เกียร์ ${res.topSpeedGear}"})",
+                    text = "GPS จริง ${String.format("%.1f", res.topSpeedKmh)} km/h (หน้าปัดไมล์ ~${res.topSpeedSpeedoKmh.roundToInt()} km/h)",
                     fontFamily = MonoFontFamily,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = RacingOrange
+                )
+                Text(
+                    text = "ทำได้ที่รอบ ${res.topSpeedRpm} RPM (${if (platform.drivetrain.isCvt) "CVT" else "เกียร์ ${res.topSpeedGear}"})",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 11.sp,
+                    color = TelemetryCyan
                 )
                 Text(
                     text = res.topSpeedLimitReason,

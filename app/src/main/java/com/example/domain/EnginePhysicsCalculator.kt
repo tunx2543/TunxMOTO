@@ -12,7 +12,10 @@ object EnginePhysicsCalculator {
 
     private const val HP_TORQUE_DIVISOR = 7127.0f
 
-    fun calculate(config: EngineConfig): SimulationResult {
+    fun calculate(
+        config: EngineConfig,
+        ecuCalibration: EcuCalibration? = null
+    ): SimulationResult {
         val platform = EnginePlatforms.resolve(config.platformId, config.modelYearId)
         val stockDisp = displacementCc(platform.stockBoreMm, platform.stockStrokeMm)
         val totalStroke = platform.stockStrokeMm + config.addedStrokeMm
@@ -120,9 +123,19 @@ object EnginePhysicsCalculator {
             else -> 1.0f
         }
 
+        // Optional ECU Studio calibration map impact (Fuel VE, Ignition BTDC, Target AFR)
+        val ecuImpact = EcuMapEngine.evaluateImpact(ecuCalibration, platform, config, staticCr)
+        val adjustedDutyPct = (injectorDutyPct + ecuImpact.dutyCycleDeltaPct).coerceIn(10f, 180f)
+        val adjustedAfrWot = if (ecuImpact.active) {
+            ecuImpact.avgWotTargetAfr.coerceIn(7.6f, 17.5f)
+        } else {
+            estimatedAfrWot
+        }
+
         // Peak Torque scaling
-        val tunedPeakTorqueBase = stockPeakTorque * dispRatio * (veCombined * 0.92f) *
-            crFactor * config.fuelType.powerMultiplier * ecuFactor * frictionPenalty * afrPowerFactor
+        val tunedPeakTorqueBase = stockPeakTorque * dispRatio * (veCombined * 0.955f) *
+            crFactor * config.fuelType.powerMultiplier * ecuFactor * frictionPenalty * afrPowerFactor *
+            ecuImpact.torqueMultiplier
 
         // Build full RPM dyno curve (every 250 RPM from 2500 to max(rpmLimiter, stockRedline + 500))
         val chartMaxRpm = max(config.rpmLimiter, platform.stockRedlineRpm + 250).coerceIn(8500, 15000)
@@ -162,10 +175,11 @@ object EnginePhysicsCalculator {
             val pointPistonSpeed = (2f * totalStroke * rpm) / 60000f
             val heatRatio = (hp / max(5f, platform.stockPeakHp)) / config.coolingType.thermalCapacityFactor
             val fuelCoolFactor = 1f - config.fuelType.coolingBonus
-            val baseTemp = if (platform.isLiquidCooled) 82f else 98f
-            val pointTemp = (baseTemp + heatRatio * (if (platform.isLiquidCooled) 22f else 38f) * fuelCoolFactor +
-                if (injectorDutyPct > 95f) 14f else 0f +
-                (rpm.toFloat() / chartMaxRpm) * 18f).coerceIn(68f, 178f)
+            val baseTemp = if (platform.isLiquidCooled) 76f else 84f
+            val pointTemp = (baseTemp + heatRatio * (if (platform.isLiquidCooled) 18f else 30f) * fuelCoolFactor +
+                (if (adjustedDutyPct > 95f) 14f else 0f) +
+                ecuImpact.tempDeltaC +
+                (rpm.toFloat() / chartMaxRpm) * 14f).coerceIn(68f, 188f)
 
             dynoPoints.add(
                 DynoPoint(
@@ -174,7 +188,7 @@ object EnginePhysicsCalculator {
                     tunedTorqueNm = tq,
                     stockHp = stockHp,
                     stockTorqueNm = if (rpm <= platform.stockRedlineRpm + 250) stockTq else 0f,
-                    estimatedAfr = (estimatedAfrWot + (1f - rpm.toFloat() / chartMaxRpm) * 0.45f).coerceIn(7.8f, 17.8f),
+                    estimatedAfr = (adjustedAfrWot + (1f - rpm.toFloat() / chartMaxRpm) * 0.45f).coerceIn(7.6f, 17.8f),
                     pistonSpeedMs = pointPistonSpeed,
                     engineTempC = pointTemp
                 )
@@ -221,8 +235,8 @@ object EnginePhysicsCalculator {
             dynamicCr = dynamicCr,
             ptvClearance = ptvClearance,
             meanPistonSpeed = meanPistonSpeed,
-            injectorDutyPct = injectorDutyPct,
-            estimatedAfrWot = estimatedAfrWot,
+            injectorDutyPct = adjustedDutyPct,
+            estimatedAfrWot = adjustedAfrWot,
             estimatedPeakTempC = estimatedPeakTempC,
             peakHp = bestTunedHp,
             peakTorque = bestTunedTorque,
@@ -231,7 +245,49 @@ object EnginePhysicsCalculator {
             idealThrottleMm = idealThrottleMm,
             exhaustRatio = exhaustRatio,
             effectiveMaxRpm = effectiveMaxRpm
-        )
+        ).toMutableList()
+
+        if (ecuImpact.active) {
+            if (ecuImpact.isKnockRisk) {
+                risks.add(
+                    RiskItem(
+                        id = "ecu_knock_risk",
+                        title = "ตารางไฟจุดระเบิดแก่เกิน! เสี่ยงน็อก/เขก",
+                        category = RiskCategory.THERMAL,
+                        severity = RiskSeverity.CRITICAL,
+                        metricValue = "WOT ${format1(ecuImpact.avgWotTimingDeg)}° BTDC",
+                        explanation = "องศาไฟสูงกว่าขีดปลอดภัย (${format1(-ecuImpact.knockMarginDeg)}°) อาจเกิดการจุดระเบิดก่อนกำหนดทำให้หัวลูกแตก",
+                        recommendation = "ลดไฟในหน้า ECU Studio ช่วงคันเร่ง 70–100% หรือเติม E85/ออกเทน 100+"
+                    )
+                )
+            }
+            if (ecuImpact.isLeanRisk) {
+                risks.add(
+                    RiskItem(
+                        id = "ecu_lean_target",
+                        title = "Target AFR ในกล่องตั้งไว้บางเกินไป",
+                        category = RiskCategory.FUEL_AIR,
+                        severity = RiskSeverity.WARNING,
+                        metricValue = "${format1(ecuImpact.avgWotTargetAfr)}:1",
+                        explanation = "น้ำมันบางช่วงโหลดเต็ม (WOT) ทำให้อุณหภูมิห้องเผาไหม้พุ่งสูงและเสี่ยงลูกสูบละลาย",
+                        recommendation = "กด Auto-Tune หรือปรับ Target AFR ให้เข้าใกล้ ${if (config.fuelType == FuelType.E85) "8.4" else "12.6"}:1"
+                    )
+                )
+            }
+            if (ecuCalibration?.cutMode == RevLimitCutMode.HARD_CUT) {
+                risks.add(
+                    RiskItem(
+                        id = "ecu_hard_cut_note",
+                        title = "เปิดโหมด Hard Cut (ตัดยิงเรซซิ่ง)",
+                        category = RiskCategory.VALVETRAIN,
+                        severity = RiskSeverity.INFO,
+                        metricValue = "Hard Cut",
+                        explanation = "แรงดันย้อนและแรงกระชากที่วาล์ว/คอท่อไอเสียจะสูงกว่า Soft Cut เมื่อชนรอบตัดบ่อยๆ",
+                        recommendation = "เหมาะกับสนามแข่งหรือท่อโล่ง ระวังอย่าแช่รอบตัดนานเกินจำเป็น"
+                    )
+                )
+            }
+        }
 
         val criticals = risks.count { it.severity == RiskSeverity.CRITICAL }
         val warnings = risks.count { it.severity == RiskSeverity.WARNING }
@@ -293,8 +349,8 @@ object EnginePhysicsCalculator {
             dynamicCompressionRatio = dynamicCr,
             pistonToValveClearanceMm = ptvClearance,
             meanPistonSpeedMs = meanPistonSpeed,
-            injectorDutyCyclePct = injectorDutyPct,
-            estimatedAfrWot = estimatedAfrWot,
+            injectorDutyCyclePct = adjustedDutyPct,
+            estimatedAfrWot = adjustedAfrWot,
             estimatedPeakTempC = estimatedPeakTempC,
             stockPeakHp = platform.stockPeakHp,
             peakHp = bestTunedHp,
@@ -314,7 +370,8 @@ object EnginePhysicsCalculator {
             dynoCurve = dynoPoints,
             assemblySteps = assemblySteps,
             dynoAlertMessage = dynoAlert?.first,
-            dynoAlertRpm = dynoAlert?.second
+            dynoAlertRpm = dynoAlert?.second,
+            ecuImpact = ecuImpact
         )
     }
 

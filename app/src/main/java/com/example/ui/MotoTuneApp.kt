@@ -88,9 +88,13 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
         }
     }
 
-    // Back handler returns to main Tune tab from secondary tabs
-    BackHandler(enabled = uiState.activeTab != MainTab.TUNE) {
-        viewModel.selectTab(MainTab.TUNE)
+    // Back handler returns from ECU/OBD sub-tab to Engine first, then from secondary tabs to Tune
+    BackHandler(enabled = uiState.activeTab != MainTab.TUNE || uiState.tuneSubTab != com.example.ui.viewmodel.TuneSubTab.ENGINE) {
+        if (uiState.activeTab == MainTab.TUNE && uiState.tuneSubTab != com.example.ui.viewmodel.TuneSubTab.ENGINE) {
+            viewModel.selectTuneSubTab(com.example.ui.viewmodel.TuneSubTab.ENGINE)
+        } else {
+            viewModel.selectTab(MainTab.TUNE)
+        }
     }
 
     val criticalCount = uiState.simulation.criticalCount
@@ -216,10 +220,41 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                     when (uiState.activeTab) {
                         MainTab.TUNE -> TuneScreen(
                             uiState = uiState,
+                            onSelectSubTab = viewModel::selectTuneSubTab,
                             onSelectPlatform = viewModel::selectPlatform,
                             onSelectModelYear = viewModel::selectModelYear,
                             onUpdateConfig = viewModel::updateConfig,
                             onResetStock = viewModel::resetToStock,
+                            onToggleEcuEnabled = viewModel::toggleEcuEnabled,
+                            onSelectEcuLoadStrategy = viewModel::selectEcuLoadStrategy,
+                            onUpdateEcuCell = viewModel::updateEcuCell,
+                            onToggleEcuCellLock = viewModel::toggleEcuCellLock,
+                            onClearAllEcuLocks = viewModel::clearAllEcuLocks,
+                            onUndoEcu = viewModel::undoEcu,
+                            onRedoEcu = viewModel::redoEcu,
+                            onAutoTuneEcu = viewModel::autoTuneEcu,
+                            onSmoothEcuMap = viewModel::smoothEcuMap,
+                            onTrimEcuMap = viewModel::trimEcuMap,
+                            onResetEcuMap = viewModel::resetEcuMap,
+                            onUpdateEcuCalibration = { transform -> viewModel.updateEcuCalibration(transform = transform) },
+                            onBuildEcuCsv = viewModel::buildEcuCsv,
+                            onImportEcuCsv = viewModel::importEcuCsv,
+                            onSelectDiagnosticTransport = viewModel::selectDiagnosticTransport,
+                            onScanDiagnosticDevices = viewModel::scanDiagnosticDevices,
+                            onConnectDiagnosticDevice = viewModel::connectDiagnosticDevice,
+                            onDisconnectDiagnostic = viewModel::disconnectDiagnostic,
+                            onToggleObdPolling = viewModel::toggleObdPolling,
+                            onReadDtcCodes = viewModel::readDtcCodes,
+                            onClearDtcCodes = viewModel::clearDtcCodes,
+                            onSendHondaKlineInit = viewModel::sendHondaKlineInit,
+                            onToggleLogRecording = viewModel::toggleLogRecording,
+                            onClearRecordedLog = viewModel::clearRecordedLog,
+                            onBuildDatalogCsv = viewModel::buildDatalogCsv,
+                            onLoadReplayCsv = viewModel::loadReplayCsv,
+                            onSeekReplayIndex = viewModel::seekReplayIndex,
+                            onToggleReplayPlayback = viewModel::toggleReplayPlayback,
+                            onInspectBinFile = viewModel::inspectBinFile,
+                            onNotify = viewModel::notifyMessage,
                             onGoToParts = { viewModel.selectTab(MainTab.PARTS) },
                             onGoToDyno = { viewModel.selectTab(MainTab.DYNO) },
                             onGoToRisks = { viewModel.selectTab(MainTab.GARAGE) },
@@ -249,6 +284,11 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                             onStartSpeed = viewModel::startSpeedRun,
                             onStopSpeed = viewModel::stopSpeedRun,
                             onUpdateSpeedConditions = viewModel::updateSpeedConditions,
+                            onStartRealGps = viewModel::startRealGps,
+                            onStopRealGps = viewModel::stopRealGps,
+                            onArmRealGps = viewModel::armRealGpsLaunch,
+                            onBuildGpsCsv = viewModel::buildRealGpsCsv,
+                            onNotify = viewModel::notifyMessage,
                             onGoToRisks = { viewModel.selectTab(MainTab.GARAGE) },
                             modifier = contentModifier
                         )

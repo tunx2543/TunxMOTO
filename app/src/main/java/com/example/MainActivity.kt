@@ -22,11 +22,13 @@ class MainActivity : ComponentActivity() {
 
         val database = MotoTuneDatabase.getInstance(applicationContext)
         val repository = GarageRepository(database.savedBuildDao())
+        val diagnosticClient = com.example.hardware.LiveDiagnosticClient(applicationContext)
+        val gpsTracker = com.example.hardware.RealGpsTracker(applicationContext)
 
         setContent {
             MotoTuneTheme {
                 val vm: MotoTuneViewModel = viewModel(
-                    factory = MotoTuneViewModel.Factory(repository)
+                    factory = MotoTuneViewModel.Factory(repository, diagnosticClient, gpsTracker)
                 )
                 MotoTuneApp(viewModel = vm)
             }

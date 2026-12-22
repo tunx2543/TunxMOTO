@@ -95,16 +95,61 @@ import com.example.ui.theme.TelemetryCyan
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import com.example.domain.EcuCalibration
+import com.example.domain.EcuLoadStrategy
+import com.example.domain.EcuMapType
+import com.example.hardware.BinFileInspector
+import com.example.hardware.ConnectionTransport
+import com.example.hardware.HardwareDeviceItem
 import com.example.ui.viewmodel.MotoTuneUiState
+import com.example.ui.viewmodel.TuneSubTab
+import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
 @Composable
 fun TuneScreen(
     uiState: MotoTuneUiState,
+    onSelectSubTab: (TuneSubTab) -> Unit,
     onSelectPlatform: (EnginePlatform) -> Unit,
     onSelectModelYear: (com.example.domain.ModelYearVariant) -> Unit,
     onUpdateConfig: ((EngineConfig) -> EngineConfig) -> Unit,
     onResetStock: () -> Unit,
+    onToggleEcuEnabled: (Boolean) -> Unit,
+    onSelectEcuLoadStrategy: (EcuLoadStrategy) -> Unit,
+    onUpdateEcuCell: (EcuMapType, Int, Int, Float) -> Unit,
+    onToggleEcuCellLock: (EcuMapType, Int, Int) -> Unit,
+    onClearAllEcuLocks: () -> Unit,
+    onUndoEcu: () -> Unit,
+    onRedoEcu: () -> Unit,
+    onAutoTuneEcu: () -> Unit,
+    onSmoothEcuMap: (EcuMapType) -> Unit,
+    onTrimEcuMap: (EcuMapType, Float) -> Unit,
+    onResetEcuMap: () -> Unit,
+    onUpdateEcuCalibration: ((EcuCalibration) -> EcuCalibration) -> Unit,
+    onBuildEcuCsv: (EcuMapType) -> String,
+    onImportEcuCsv: (EcuMapType, String) -> Unit,
+    onSelectDiagnosticTransport: (ConnectionTransport) -> Unit,
+    onScanDiagnosticDevices: () -> Unit,
+    onConnectDiagnosticDevice: (HardwareDeviceItem) -> Unit,
+    onDisconnectDiagnostic: () -> Unit,
+    onToggleObdPolling: () -> Unit,
+    onReadDtcCodes: () -> Unit,
+    onClearDtcCodes: () -> Unit,
+    onSendHondaKlineInit: () -> Unit,
+    onToggleLogRecording: () -> Unit,
+    onClearRecordedLog: () -> Unit,
+    onBuildDatalogCsv: () -> String,
+    onLoadReplayCsv: (String, String) -> Unit,
+    onSeekReplayIndex: (Int) -> Unit,
+    onToggleReplayPlayback: () -> Unit,
+    onInspectBinFile: (String, ByteArray) -> Unit,
+    onNotify: (String) -> Unit,
     onGoToParts: () -> Unit,
     onGoToDyno: () -> Unit,
     onGoToRisks: () -> Unit,
@@ -113,8 +158,144 @@ fun TuneScreen(
     val sim = uiState.simulation
     val cfg = uiState.config
     val platform = sim.platform
+    val context = LocalContext.current
 
     var expandedSection by remember { mutableStateOf("piston") }
+    var pendingCsvContent by remember { mutableStateOf("") }
+    var pendingImportMapType by remember { mutableStateOf(EcuMapType.FUEL_VE) }
+    var pendingLogCsvContent by remember { mutableStateOf("") }
+
+    fun readDisplayName(uri: Uri, fallback: String): String {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallback
+    }
+
+    fun readBoundedBytes(uri: Uri, maxBytes: Int): ByteArray? {
+        return context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    out.write(buf, 0, read - (total - maxBytes))
+                    return@use ByteArray(maxBytes + 1)
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
+
+    val saveCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null && pendingCsvContent.isNotEmpty()) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(pendingCsvContent.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                onNotify("บันทึกไฟล์ตารางจูน CSV เรียบร้อยแล้ว")
+            }.onFailure {
+                onNotify("บันทึกไฟล์ CSV ไม่สำเร็จ")
+            }
+        }
+    }
+
+    val importMapCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                readBoundedBytes(uri, 512 * 1024)
+            }.onSuccess { bytes ->
+                if (bytes == null) {
+                    onNotify("ไม่สามารถเปิดไฟล์ CSV ได้")
+                } else if (bytes.size > 512 * 1024) {
+                    onNotify("ไฟล์ CSV ใหญ่เกิน 512KB กรุณาเลือกไฟล์ตารางจูนที่ถูกต้อง")
+                } else {
+                    onImportEcuCsv(pendingImportMapType, bytes.toString(Charsets.UTF_8))
+                }
+            }.onFailure {
+                onNotify("อ่านไฟล์ตาราง CSV ไม่สำเร็จ")
+            }
+        }
+    }
+
+    val saveLogCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null && pendingLogCsvContent.isNotEmpty()) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(pendingLogCsvContent.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                onNotify("ส่งออกไฟล์ Datalog CSV เรียบร้อยแล้ว")
+            }.onFailure {
+                onNotify("ส่งออกไฟล์ Datalog CSV ไม่สำเร็จ")
+            }
+        }
+    }
+
+    val openReplayCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val name = readDisplayName(uri, "datalog.csv")
+                val bytes = readBoundedBytes(uri, BinFileInspector.MAX_INSPECT_BYTES)
+                name to bytes
+            }.onSuccess { (name, bytes) ->
+                if (bytes == null) {
+                    onNotify("ไม่สามารถเปิดไฟล์ Log CSV ได้")
+                } else if (bytes.size > BinFileInspector.MAX_INSPECT_BYTES) {
+                    onNotify("ไฟล์ Log ใหญ่เกิน 2MB กรุณาแบ่งไฟล์ก่อนเปิด")
+                } else {
+                    onLoadReplayCsv(name, bytes.toString(Charsets.UTF_8))
+                }
+            }.onFailure {
+                onNotify("อ่านไฟล์ Log CSV ไม่สำเร็จ")
+            }
+        }
+    }
+
+    val pickBinLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val name = readDisplayName(uri, "ecu_dump.bin")
+                val bytes = readBoundedBytes(uri, BinFileInspector.MAX_INSPECT_BYTES)
+                name to bytes
+            }.onSuccess { (name, bytes) ->
+                if (bytes == null) {
+                    onNotify("ไม่สามารถเปิดไฟล์ .BIN ได้")
+                } else {
+                    onInspectBinFile(name, bytes)
+                }
+            }.onFailure {
+                onNotify("อ่านไฟล์ .BIN ไม่สำเร็จ")
+            }
+        }
+    }
+
+    val shareCsv: (EcuMapType) -> Unit = { type ->
+        val csv = onBuildEcuCsv(type)
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            this.type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, "MotoTune ${platform.name} - ${type.label}")
+            putExtra(Intent.EXTRA_TEXT, csv)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "แชร์ตารางจูน CSV"))
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -236,6 +417,104 @@ fun TuneScreen(
             }
         }
 
+        // 1.5 Sub-Tab Switcher: Engine Hardware | ECU Studio | Live OBD2 & K-Line
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    Triple(TuneSubTab.ENGINE, "เครื่องยนต์", "subtab_engine"),
+                    Triple(TuneSubTab.ECU_STUDIO, "ECU Studio", "subtab_ecu"),
+                    Triple(TuneSubTab.LIVE_OBD, "ต่อรถจริง", "subtab_obd")
+                ).forEach { (tab, label, tag) ->
+                    val selected = uiState.tuneSubTab == tab
+                    Surface(
+                        onClick = { onSelectSubTab(tab) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag(tag),
+                        shape = MaterialTheme.shapes.medium,
+                        color = if (selected) RacingOrangeContainer else ChassisSurface,
+                        border = BorderStroke(1.dp, if (selected) RacingOrange else ChassisOutline)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (selected) RacingOrange else TextSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (uiState.tuneSubTab == TuneSubTab.ECU_STUDIO) {
+            item {
+                EcuStudioSection(
+                    uiState = uiState,
+                    onToggleEnabled = onToggleEcuEnabled,
+                    onSelectLoadStrategy = onSelectEcuLoadStrategy,
+                    onUpdateCell = onUpdateEcuCell,
+                    onToggleCellLock = onToggleEcuCellLock,
+                    onClearAllLocks = onClearAllEcuLocks,
+                    onUndo = onUndoEcu,
+                    onRedo = onRedoEcu,
+                    onAutoTune = onAutoTuneEcu,
+                    onSmoothMap = onSmoothEcuMap,
+                    onTrimMap = onTrimEcuMap,
+                    onResetMap = onResetEcuMap,
+                    onUpdateCalibration = onUpdateEcuCalibration,
+                    onSaveCsv = { mapType ->
+                        pendingCsvContent = onBuildEcuCsv(mapType)
+                        val fileName = "mototune_${platform.id}_${mapType.name.lowercase()}.csv"
+                        saveCsvLauncher.launch(fileName)
+                    },
+                    onImportCsv = { mapType ->
+                        pendingImportMapType = mapType
+                        importMapCsvLauncher.launch(arrayOf("text/*", "text/csv", "application/octet-stream"))
+                    },
+                    onShareCsv = shareCsv,
+                    onGoToDyno = onGoToDyno
+                )
+            }
+        }
+
+        if (uiState.tuneSubTab == TuneSubTab.LIVE_OBD) {
+            item {
+                LiveObdSection(
+                    session = uiState.liveDiagnostic,
+                    onSelectTransport = onSelectDiagnosticTransport,
+                    onScanDevices = onScanDiagnosticDevices,
+                    onConnectDevice = onConnectDiagnosticDevice,
+                    onDisconnect = onDisconnectDiagnostic,
+                    onTogglePolling = onToggleObdPolling,
+                    onReadDtc = onReadDtcCodes,
+                    onClearDtc = onClearDtcCodes,
+                    onSendHondaInit = onSendHondaKlineInit,
+                    onToggleLogRecording = onToggleLogRecording,
+                    onClearRecordedLog = onClearRecordedLog,
+                    onExportLogCsv = {
+                        pendingLogCsvContent = onBuildDatalogCsv()
+                        saveLogCsvLauncher.launch("mototune_log_${platform.id}.csv")
+                    },
+                    onOpenReplayCsv = {
+                        openReplayCsvLauncher.launch(arrayOf("text/*", "text/csv", "application/octet-stream"))
+                    },
+                    onSeekReplay = onSeekReplayIndex,
+                    onToggleReplayPlay = onToggleReplayPlayback,
+                    onPickBinFile = {
+                        pickBinLauncher.launch(arrayOf("*/*"))
+                    },
+                    onNotify = onNotify
+                )
+            }
+        }
+
+        if (uiState.tuneSubTab == TuneSubTab.ENGINE) {
         // 2. Engine Platform & Model Year Selector Strip
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -396,9 +675,13 @@ fun TuneScreen(
                             color = TextMuted
                         )
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
                     EngineCutawayCanvas(
                         simulation = sim,
-                        previewRpm = (cfg.rpmLimiter * 0.65f).roundToInt()
+                        previewRpm = (cfg.rpmLimiter * 0.65f).roundToInt(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(264.dp)
                     )
                 }
             }
@@ -866,5 +1149,6 @@ fun TuneScreen(
                 )
             }
         }
+        } // end if TuneSubTab.ENGINE
     }
 }

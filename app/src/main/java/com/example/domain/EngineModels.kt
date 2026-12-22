@@ -394,7 +394,8 @@ data class SimulationResult(
     val dynoCurve: List<DynoPoint>,
     val assemblySteps: List<AssemblyStep>,
     val dynoAlertMessage: String?,
-    val dynoAlertRpm: Int?
+    val dynoAlertRpm: Int?,
+    val ecuImpact: EcuImpactAnalysis? = null
 ) {
     val criticalCount: Int get() = risks.count { it.severity == RiskSeverity.CRITICAL }
     val warningCount: Int get() = risks.count { it.severity == RiskSeverity.WARNING }
@@ -435,7 +436,7 @@ object EnginePlatforms {
             stockFrontSprocket = 14,
             stockRearSprocket = 37,
             tireCircumferenceM = 1.78f,
-            baseCdA = 0.43f
+            baseCdA = 0.37f
         ),
         variants = listOf(
             ModelYearVariant(
@@ -548,7 +549,7 @@ object EnginePlatforms {
             stockFrontSprocket = 14,
             stockRearSprocket = 36,
             tireCircumferenceM = 1.79f,
-            baseCdA = 0.44f
+            baseCdA = 0.38f
         ),
         variants = listOf(
             ModelYearVariant(
@@ -661,7 +662,7 @@ object EnginePlatforms {
             stockFrontSprocket = 15,
             stockRearSprocket = 45,
             tireCircumferenceM = 1.69f,
-            baseCdA = 0.49f
+            baseCdA = 0.42f
         ),
         variants = listOf(
             ModelYearVariant(
@@ -749,7 +750,7 @@ object EnginePlatforms {
             stockFrontSprocket = 16,
             stockRearSprocket = 44,
             tireCircumferenceM = 1.72f,
-            baseCdA = 0.49f
+            baseCdA = 0.42f
         ),
         variants = listOf(
             ModelYearVariant(
@@ -837,7 +838,7 @@ object EnginePlatforms {
             stockFrontSprocket = 15,
             stockRearSprocket = 43,
             tireCircumferenceM = 1.74f,
-            baseCdA = 0.47f
+            baseCdA = 0.40f
         ),
         variants = listOf(
             ModelYearVariant(
@@ -925,7 +926,7 @@ object EnginePlatforms {
             stockFrontSprocket = 15,
             stockRearSprocket = 45,
             tireCircumferenceM = 1.92f,
-            baseCdA = 0.39f
+            baseCdA = 0.35f
         ),
         variants = listOf(
             ModelYearVariant(
@@ -1013,7 +1014,7 @@ object EnginePlatforms {
             stockFrontSprocket = 16,
             stockRearSprocket = 40,
             tireCircumferenceM = 1.88f,
-            baseCdA = 0.51f
+            baseCdA = 0.44f
         ),
         variants = listOf(
             ModelYearVariant(

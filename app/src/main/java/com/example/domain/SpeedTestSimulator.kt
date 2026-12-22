@@ -71,10 +71,19 @@ data class SpeedTestResult(
     val effectiveCdA: Float,
     val powerToWeightHpPer100Kg: Float,
     val maxGForce: Float,
-    val shiftTimesSec: List<Float>
+    val shiftTimesSec: List<Float>,
+    val topSpeedSpeedoKmh: Float = 0f,
+    val trap200mSpeedoKmh: Float = 0f,
+    val trap400mSpeedoKmh: Float = 0f,
+    val trap1000mSpeedoKmh: Float = 0f
 )
 
 object SpeedTestSimulator {
+
+    /** Typical factory motorcycle speedometer reads ~9.5% higher than true GPS speed. */
+    const val SPEEDO_OVERREAD_FACTOR = 1.095f
+
+    fun gpsToSpeedoKmh(gpsKmh: Float): Float = gpsKmh * SPEEDO_OVERREAD_FACTOR
 
     private const val AIR_DENSITY = 1.184f // kg/m^3 at ~25-28°C (Thailand ambient)
     private const val GRAVITY = 9.81f
@@ -338,7 +347,11 @@ object SpeedTestSimulator {
             effectiveCdA = effectiveCdA,
             powerToWeightHpPer100Kg = wheelPeakHp / (totalMassKg / 100f),
             maxGForce = maxG,
-            shiftTimesSec = shiftTimes
+            shiftTimesSec = shiftTimes,
+            topSpeedSpeedoKmh = gpsToSpeedoKmh(topSpeedKmh),
+            trap200mSpeedoKmh = gpsToSpeedoKmh(trap200m),
+            trap400mSpeedoKmh = gpsToSpeedoKmh(trap400m),
+            trap1000mSpeedoKmh = gpsToSpeedoKmh(trap1000m)
         )
     }
 }

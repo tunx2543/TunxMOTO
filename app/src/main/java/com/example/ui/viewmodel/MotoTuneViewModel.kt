@@ -6,6 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.GarageRepository
 import com.example.data.SavedBuildEntity
 import com.example.data.TuningPreset
+import com.example.domain.EcuCalibration
+import com.example.domain.EcuLoadStrategy
+import com.example.domain.EcuMapEngine
+import com.example.domain.EcuMapType
 import com.example.domain.EngineConfig
 import com.example.domain.EnginePhysicsCalculator
 import com.example.domain.EnginePlatform
@@ -17,6 +21,13 @@ import com.example.domain.SimulationResult
 import com.example.domain.SpeedTestConditions
 import com.example.domain.SpeedTestResult
 import com.example.domain.SpeedTestSimulator
+import com.example.hardware.ConnectionState
+import com.example.hardware.ConnectionTransport
+import com.example.hardware.DiagnosticSessionState
+import com.example.hardware.HardwareDeviceItem
+import com.example.hardware.LiveDiagnosticClient
+import com.example.hardware.LiveTelemetry
+import com.example.hardware.ObdProtocols
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -28,6 +39,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -39,9 +51,16 @@ enum class MainTab {
     GARAGE
 }
 
+enum class TuneSubTab {
+    ENGINE,
+    ECU_STUDIO,
+    LIVE_OBD
+}
+
 enum class TestMode {
     DYNO,
-    SPEED
+    SPEED,
+    REAL_GPS
 }
 
 data class DynoRunState(
@@ -70,8 +89,22 @@ data class SpeedLiveState(
 
 data class MotoTuneUiState(
     val activeTab: MainTab = MainTab.TUNE,
+    val tuneSubTab: TuneSubTab = TuneSubTab.ENGINE,
     val testMode: TestMode = TestMode.DYNO,
     val config: EngineConfig = EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125),
+    val ecuBaseline: EcuCalibration = EcuMapEngine.defaultCalibration(
+        EnginePlatforms.WAVE_125,
+        EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125),
+        enabled = false
+    ),
+    val ecuCalibration: EcuCalibration = EcuMapEngine.defaultCalibration(
+        EnginePlatforms.WAVE_125,
+        EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125),
+        enabled = false
+    ),
+    val ecuLockedCells: Set<String> = emptySet(),
+    val ecuUndoCount: Int = 0,
+    val ecuRedoCount: Int = 0,
     val simulation: SimulationResult = EnginePhysicsCalculator.calculate(
         EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125)
     ),
@@ -83,12 +116,18 @@ data class MotoTuneUiState(
     val speedLive: SpeedLiveState = SpeedLiveState(),
     val assembledPartIds: Set<String> = emptySet(),
     val dynoState: DynoRunState = DynoRunState(),
+    val liveDiagnostic: DiagnosticSessionState = DiagnosticSessionState(),
+    val gpsState: com.example.hardware.GpsSessionState = com.example.hardware.GpsSessionState(),
     val activeBuildLabel: String = "${EnginePlatforms.WAVE_125.yearLabel} เดิมโรงงาน"
 )
 
 class MotoTuneViewModel(
-    private val repository: GarageRepository
+    private val repository: GarageRepository,
+    private val diagnosticClient: LiveDiagnosticClient? = null,
+    private val gpsTracker: com.example.hardware.RealGpsTracker? = null
 ) : ViewModel() {
+
+    private val gpsDragEngine = com.example.hardware.GpsDragEngine()
 
     private val _uiState = MutableStateFlow(MotoTuneUiState())
     val uiState: StateFlow<MotoTuneUiState> = _uiState.asStateFlow()
@@ -107,9 +146,20 @@ class MotoTuneViewModel(
 
     private var dynoJob: Job? = null
     private var speedJob: Job? = null
+    private var obdPollJob: Job? = null
+    private var replayJob: Job? = null
+    private var recordStartMs: Long = 0L
+
+    private val ecuUndoStack = ArrayDeque<EcuCalibration>()
+    private val ecuRedoStack = ArrayDeque<EcuCalibration>()
+    private val maxUndoDepth = 25
 
     fun selectTab(tab: MainTab) {
         _uiState.update { it.copy(activeTab = tab) }
+    }
+
+    fun selectTuneSubTab(subTab: TuneSubTab) {
+        _uiState.update { it.copy(tuneSubTab = subTab) }
     }
 
     fun selectTestMode(mode: TestMode) {
@@ -120,12 +170,20 @@ class MotoTuneViewModel(
         stopAllRuns()
         val resolved = EnginePlatforms.resolve(platform.id, platform.modelYearId)
         val stockConfig = EnginePlatforms.stockConfigFor(resolved)
-        val sim = EnginePhysicsCalculator.calculate(stockConfig)
+        val ecu = EcuMapEngine.defaultCalibration(resolved, stockConfig, enabled = false)
+        val sim = EnginePhysicsCalculator.calculate(stockConfig, ecu)
         val cond = SpeedTestSimulator.defaultConditionsFor(resolved)
         val speedRes = SpeedTestSimulator.simulate(sim, cond)
+        ecuUndoStack.clear()
+        ecuRedoStack.clear()
         _uiState.update {
             it.copy(
                 config = stockConfig,
+                ecuBaseline = ecu,
+                ecuCalibration = ecu,
+                ecuLockedCells = emptySet(),
+                ecuUndoCount = 0,
+                ecuRedoCount = 0,
                 simulation = sim,
                 speedConditions = cond,
                 speedResult = speedRes,
@@ -147,12 +205,20 @@ class MotoTuneViewModel(
         val resolved = EnginePlatforms.resolve(currentId, variant.id)
         stopAllRuns()
         val stockConfig = EnginePlatforms.stockConfigFor(resolved)
-        val sim = EnginePhysicsCalculator.calculate(stockConfig)
+        val ecu = EcuMapEngine.defaultCalibration(resolved, stockConfig, enabled = false)
+        val sim = EnginePhysicsCalculator.calculate(stockConfig, ecu)
         val cond = SpeedTestSimulator.defaultConditionsFor(resolved)
         val speedRes = SpeedTestSimulator.simulate(sim, cond)
+        ecuUndoStack.clear()
+        ecuRedoStack.clear()
         _uiState.update {
             it.copy(
                 config = stockConfig,
+                ecuBaseline = ecu,
+                ecuCalibration = ecu,
+                ecuLockedCells = emptySet(),
+                ecuUndoCount = 0,
+                ecuRedoCount = 0,
                 simulation = sim,
                 speedConditions = cond,
                 speedResult = speedRes,
@@ -170,7 +236,7 @@ class MotoTuneViewModel(
         stopAllRuns()
         _uiState.update { state ->
             val updated = transform(state.config)
-            val sim = EnginePhysicsCalculator.calculate(updated)
+            val sim = EnginePhysicsCalculator.calculate(updated, state.ecuCalibration)
             val speedRes = SpeedTestSimulator.simulate(sim, state.speedConditions)
             state.copy(
                 config = updated,
@@ -178,6 +244,7 @@ class MotoTuneViewModel(
                 speedResult = speedRes,
                 speedLive = SpeedLiveState(),
                 activeTab = MainTab.TUNE,
+                tuneSubTab = TuneSubTab.ENGINE,
                 activeBuildLabel = "ลองใส่: ${part.name}"
             )
         }
@@ -188,11 +255,15 @@ class MotoTuneViewModel(
         emitMessage("คัดลอกรหัส $code แล้ว")
     }
 
+    fun notifyMessage(msg: String) {
+        emitMessage(msg)
+    }
+
     fun updateConfig(transform: (EngineConfig) -> EngineConfig) {
         stopAllRuns()
         _uiState.update { state ->
             val updated = transform(state.config)
-            val sim = EnginePhysicsCalculator.calculate(updated)
+            val sim = EnginePhysicsCalculator.calculate(updated, state.ecuCalibration)
             val speedRes = SpeedTestSimulator.simulate(sim, state.speedConditions)
             state.copy(
                 config = updated,
@@ -208,6 +279,514 @@ class MotoTuneViewModel(
             )
         }
     }
+
+    // --- ECU Studio actions ---
+
+    fun toggleEcuEnabled(enabled: Boolean) {
+        updateEcuCalibration { it.copy(enabled = enabled) }
+        emitMessage(if (enabled) "เปิดใช้ตารางจูน ECU Studio ร่วมกับไดโนแล้ว" else "ปิดใช้ตารางจูน (กลับค่าคำนวณมาตรฐาน)")
+    }
+
+    fun selectEcuLoadStrategy(strategy: EcuLoadStrategy) {
+        updateEcuCalibration {
+            it.copy(
+                loadStrategy = strategy,
+                loadAxis = EcuMapEngine.loadAxisFor(strategy)
+            )
+        }
+    }
+
+    fun updateEcuCell(mapType: EcuMapType, row: Int, col: Int, value: Float) {
+        if (EcuMapEngine.cellLockKey(mapType, row, col) in _uiState.value.ecuLockedCells) {
+            emitMessage("ช่องนี้ถูกล็อกไว้ — กดปลดล็อกก่อนแก้ไข")
+            return
+        }
+        updateEcuCalibration(recordUndo = true) { ecu ->
+            when (mapType) {
+                EcuMapType.FUEL_VE -> ecu.copy(
+                    enabled = true,
+                    fuelVeMap = EcuMapEngine.updateCell(ecu.fuelVeMap, row, col, value, mapType.minValue, mapType.maxValue)
+                )
+                EcuMapType.IGNITION_BTDC -> ecu.copy(
+                    enabled = true,
+                    ignitionMap = EcuMapEngine.updateCell(ecu.ignitionMap, row, col, value, mapType.minValue, mapType.maxValue)
+                )
+                EcuMapType.TARGET_AFR -> ecu.copy(
+                    enabled = true,
+                    targetAfrMap = EcuMapEngine.updateCell(ecu.targetAfrMap, row, col, value, mapType.minValue, mapType.maxValue)
+                )
+            }
+        }
+    }
+
+    fun toggleEcuCellLock(mapType: EcuMapType, row: Int, col: Int) {
+        val key = EcuMapEngine.cellLockKey(mapType, row, col)
+        _uiState.update { state ->
+            val next = if (key in state.ecuLockedCells) state.ecuLockedCells - key else state.ecuLockedCells + key
+            state.copy(ecuLockedCells = next)
+        }
+    }
+
+    fun clearAllEcuLocks() {
+        _uiState.update { it.copy(ecuLockedCells = emptySet()) }
+        emitMessage("ปลดล็อกทุกช่องในตารางแล้ว")
+    }
+
+    fun undoEcu() {
+        if (ecuUndoStack.isEmpty()) return
+        val previous = ecuUndoStack.removeLast()
+        ecuRedoStack.addLast(_uiState.value.ecuCalibration)
+        applyEcuSnapshot(previous)
+        emitMessage("ย้อนกลับค่าตาราง ECU แล้ว")
+    }
+
+    fun redoEcu() {
+        if (ecuRedoStack.isEmpty()) return
+        val next = ecuRedoStack.removeLast()
+        ecuUndoStack.addLast(_uiState.value.ecuCalibration)
+        applyEcuSnapshot(next)
+        emitMessage("ทำซ้ำค่าตาราง ECU แล้ว")
+    }
+
+    fun autoTuneEcu() {
+        val state = _uiState.value
+        val tuned = EcuMapEngine.autoTuneFuelMap(
+            state.ecuCalibration,
+            state.simulation.platform,
+            state.config,
+            state.ecuLockedCells
+        )
+        updateEcuCalibration(recordUndo = true) { tuned }
+        emitMessage("Auto-Tune รอบที่ ${tuned.autoTuneIterations} สำเร็จ (เคารพช่องที่ล็อกไว้)")
+    }
+
+    fun smoothEcuMap(mapType: EcuMapType) {
+        val locks = _uiState.value.ecuLockedCells
+        updateEcuCalibration(recordUndo = true) { ecu ->
+            when (mapType) {
+                EcuMapType.FUEL_VE -> ecu.copy(
+                    enabled = true,
+                    fuelVeMap = EcuMapEngine.smoothMap(ecu.fuelVeMap, mapType.minValue, mapType.maxValue, mapType, locks)
+                )
+                EcuMapType.IGNITION_BTDC -> ecu.copy(
+                    enabled = true,
+                    ignitionMap = EcuMapEngine.smoothMap(ecu.ignitionMap, mapType.minValue, mapType.maxValue, mapType, locks)
+                )
+                EcuMapType.TARGET_AFR -> ecu.copy(
+                    enabled = true,
+                    targetAfrMap = EcuMapEngine.smoothMap(ecu.targetAfrMap, mapType.minValue, mapType.maxValue, mapType, locks)
+                )
+            }
+        }
+        emitMessage("เกลี่ยตาราง ${mapType.shortLabel} (3×3) เรียบร้อย")
+    }
+
+    fun trimEcuMap(mapType: EcuMapType, delta: Float) {
+        val locks = _uiState.value.ecuLockedCells
+        updateEcuCalibration(recordUndo = true) { ecu ->
+            when (mapType) {
+                EcuMapType.FUEL_VE -> ecu.copy(
+                    enabled = true,
+                    fuelVeMap = EcuMapEngine.offsetGrid(ecu.fuelVeMap, delta, mapType.minValue, mapType.maxValue, mapType, locks)
+                )
+                EcuMapType.IGNITION_BTDC -> ecu.copy(
+                    enabled = true,
+                    ignitionMap = EcuMapEngine.offsetGrid(ecu.ignitionMap, delta, mapType.minValue, mapType.maxValue, mapType, locks)
+                )
+                EcuMapType.TARGET_AFR -> ecu.copy(
+                    enabled = true,
+                    targetAfrMap = EcuMapEngine.offsetGrid(ecu.targetAfrMap, delta, mapType.minValue, mapType.maxValue, mapType, locks)
+                )
+            }
+        }
+    }
+
+    fun importEcuCsv(mapType: EcuMapType, csvText: String) {
+        val state = _uiState.value
+        val result = com.example.hardware.DataloggerEngine.importMapFromCsv(
+            csvText = csvText,
+            targetType = mapType,
+            current = state.ecuCalibration,
+            lockedCells = state.ecuLockedCells
+        )
+        result.onSuccess { mergedGrid ->
+            updateEcuCalibration(recordUndo = true) { ecu ->
+                when (mapType) {
+                    EcuMapType.FUEL_VE -> ecu.copy(enabled = true, fuelVeMap = mergedGrid)
+                    EcuMapType.IGNITION_BTDC -> ecu.copy(enabled = true, ignitionMap = mergedGrid)
+                    EcuMapType.TARGET_AFR -> ecu.copy(enabled = true, targetAfrMap = mergedGrid)
+                }
+            }
+            emitMessage("นำเข้าตาราง ${mapType.shortLabel} จาก CSV สำเร็จ")
+        }.onFailure { err ->
+            emitMessage(err.message ?: "อ่านไฟล์ CSV ไม่สำเร็จ")
+        }
+    }
+
+    fun resetEcuMap() {
+        val state = _uiState.value
+        val fresh = EcuMapEngine.defaultCalibration(state.simulation.platform, state.config, enabled = state.ecuCalibration.enabled)
+        updateEcuCalibration(recordUndo = true) { fresh }
+        _uiState.update { it.copy(ecuBaseline = fresh) }
+        emitMessage("รีเซ็ตตาราง ECU ตามสเปกเครื่องปัจจุบันแล้ว")
+    }
+
+    fun updateEcuCalibration(
+        recordUndo: Boolean = false,
+        transform: (EcuCalibration) -> EcuCalibration
+    ) {
+        stopAllRuns()
+        val prev = _uiState.value.ecuCalibration
+        val nextEcu = transform(prev)
+        if (recordUndo && nextEcu != prev) {
+            ecuUndoStack.addLast(prev)
+            if (ecuUndoStack.size > maxUndoDepth) ecuUndoStack.removeFirst()
+            ecuRedoStack.clear()
+        }
+        applyEcuSnapshot(nextEcu)
+    }
+
+    private fun applyEcuSnapshot(nextEcu: EcuCalibration) {
+        _uiState.update { state ->
+            val sim = EnginePhysicsCalculator.calculate(state.config, nextEcu)
+            val speedRes = SpeedTestSimulator.simulate(sim, state.speedConditions)
+            state.copy(
+                ecuCalibration = nextEcu,
+                ecuUndoCount = ecuUndoStack.size,
+                ecuRedoCount = ecuRedoStack.size,
+                simulation = sim,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
+                dynoState = state.dynoState.copy(sweepRpm = null, hasCompletedRun = false, triggeredAlert = null)
+            )
+        }
+    }
+
+    fun buildEcuCsv(mapType: EcuMapType): String {
+        val s = _uiState.value
+        return EcuMapEngine.toCsv(s.ecuCalibration, mapType, s.simulation.platform)
+    }
+
+    // --- Real Hardware OBD2 / K-Line Diagnostics ---
+
+    fun selectDiagnosticTransport(transport: ConnectionTransport) {
+        disconnectDiagnostic()
+        _uiState.update {
+            it.copy(
+                liveDiagnostic = DiagnosticSessionState(
+                    transport = transport,
+                    statusMessage = if (transport == ConnectionTransport.USB_OTG_FTDI)
+                        "เสียบสาย USB-OTG + FTDI K-Line แล้วกด \"สแกนอุปกรณ์จริง\""
+                    else "จับคู่ Bluetooth OBD2 (ELM327) ในตั้งค่ามือถือ แล้วกด \"สแกนอุปกรณ์จริง\""
+                )
+            )
+        }
+    }
+
+    fun scanDiagnosticDevices() {
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
+        val transport = _uiState.value.liveDiagnostic.transport
+        if (transport == ConnectionTransport.USB_OTG_FTDI) {
+            val found = client.scanUsbDevices()
+            _uiState.update {
+                it.copy(
+                    liveDiagnostic = it.liveDiagnostic.copy(
+                        devices = found,
+                        statusMessage = if (found.isEmpty())
+                            "ไม่พบสาย USB-OTG — กรุณาเสียบสาย FTDI/CH340/K-Line แล้วลองสแกนอีกครั้ง"
+                        else "พบอุปกรณ์ USB ${found.size} รายการ แตะชื่ออุปกรณ์เพื่อเชื่อมต่อ"
+                    )
+                )
+            }
+        } else {
+            val result = client.scanPairedBluetoothDevices()
+            result.onSuccess { list ->
+                _uiState.update {
+                    it.copy(
+                        liveDiagnostic = it.liveDiagnostic.copy(
+                            devices = list,
+                            statusMessage = if (list.isEmpty())
+                                "ไม่พบอุปกรณ์ Bluetooth ที่จับคู่ — กรุณาจับคู่อแดปเตอร์ OBD2 ในหน้าตั้งค่า Android ก่อน"
+                            else "พบอุปกรณ์ที่จับคู่ ${list.size} รายการ แตะชื่อเพื่อเชื่อมต่อ"
+                        )
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        liveDiagnostic = it.liveDiagnostic.copy(
+                            devices = emptyList(),
+                            connectionState = ConnectionState.ERROR,
+                            statusMessage = err.message ?: "เปิด Bluetooth ไม่สำเร็จ"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun connectDiagnosticDevice(device: HardwareDeviceItem) {
+        val client = diagnosticClient ?: return
+        obdPollJob?.cancel()
+        _uiState.update {
+            it.copy(
+                liveDiagnostic = it.liveDiagnostic.copy(
+                    connectionState = ConnectionState.CONNECTING,
+                    statusMessage = "กำลังเชื่อมต่อไปยัง ${device.name}..."
+                )
+            )
+        }
+        viewModelScope.launch {
+            val logAppender: (String) -> Unit = { line ->
+                _uiState.update { s ->
+                    s.copy(liveDiagnostic = s.liveDiagnostic.copy(protocolLog = (s.liveDiagnostic.protocolLog + line).takeLast(12)))
+                }
+            }
+            val res = if (device.transport == ConnectionTransport.USB_OTG_FTDI) {
+                client.connectUsb(device, logAppender)
+            } else {
+                val mac = device.macAddress ?: return@launch
+                client.connectBluetooth(mac, logAppender)
+            }
+            res.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        liveDiagnostic = it.liveDiagnostic.copy(
+                            connectionState = ConnectionState.CONNECTED,
+                            connectedDeviceName = device.name,
+                            statusMessage = "เชื่อมต่อ ${device.name} สำเร็จ — กด \"เริ่มอ่านสด\" หรือ \"อ่านโค้ดเสีย\""
+                        )
+                    )
+                }
+                emitMessage("เชื่อมต่อ ${device.name} สำเร็จ!")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        liveDiagnostic = it.liveDiagnostic.copy(
+                            connectionState = ConnectionState.ERROR,
+                            connectedDeviceName = null,
+                            statusMessage = err.message ?: "เชื่อมต่อไม่สำเร็จ"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun disconnectDiagnostic() {
+        obdPollJob?.cancel()
+        obdPollJob = null
+        diagnosticClient?.disconnect()
+        _uiState.update {
+            it.copy(
+                liveDiagnostic = it.liveDiagnostic.copy(
+                    connectionState = ConnectionState.DISCONNECTED,
+                    connectedDeviceName = null,
+                    isPolling = false,
+                    isRecordingLog = false,
+                    telemetry = LiveTelemetry(),
+                    safetyGate = com.example.hardware.DataloggerEngine.evaluateSafetyGate(LiveTelemetry(), isConnected = false),
+                    statusMessage = "ตัดการเชื่อมต่อแล้ว"
+                )
+            )
+        }
+    }
+
+    fun toggleObdPolling() {
+        val client = diagnosticClient ?: return
+        if (_uiState.value.liveDiagnostic.isPolling) {
+            obdPollJob?.cancel()
+            obdPollJob = null
+            _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = false)) }
+            return
+        }
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ก่อนเริ่มอ่านค่าสด")
+            return
+        }
+        _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = true)) }
+        obdPollJob = viewModelScope.launch {
+            val pids = listOf("010C", "0111", "0105", "010F", "010B", "010D", "010E", "0142", "0114")
+            while (isActive && client.isConnected()) {
+                for (pid in pids) {
+                    if (!isActive) break
+                    val raw = client.queryMode01(pid)
+                    if (raw.isNotBlank()) {
+                        _uiState.update { s ->
+                            val nextTel = ObdProtocols.applyMode01Response(s.liveDiagnostic.telemetry, raw)
+                            val nextGate = com.example.hardware.DataloggerEngine.evaluateSafetyGate(nextTel, isConnected = true)
+                            val nextFrames = if (s.liveDiagnostic.isRecordingLog && nextTel.hasAnyData) {
+                                val elapsed = ((System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)) / 1000f
+                                val frame = com.example.hardware.DataLogFrame(
+                                    elapsedSec = elapsed,
+                                    rpm = nextTel.rpm,
+                                    tpsPct = nextTel.tpsPct,
+                                    ectC = nextTel.ectC,
+                                    iatC = nextTel.iatC,
+                                    mapKpa = nextTel.mapKpa,
+                                    speedKmh = nextTel.speedKmh,
+                                    timingDeg = nextTel.timingAdvanceDeg,
+                                    batteryVolts = nextTel.batteryVolts,
+                                    o2Volts = nextTel.o2Volts
+                                )
+                                (s.liveDiagnostic.recordedFrames + frame).takeLast(1200)
+                            } else s.liveDiagnostic.recordedFrames
+                            s.copy(
+                                liveDiagnostic = s.liveDiagnostic.copy(
+                                    telemetry = nextTel,
+                                    safetyGate = nextGate,
+                                    recordedFrames = nextFrames
+                                )
+                            )
+                        }
+                    }
+                    delay(120L)
+                }
+            }
+            _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = false)) }
+        }
+    }
+
+    fun toggleLogRecording() {
+        val current = _uiState.value.liveDiagnostic
+        if (current.isRecordingLog) {
+            _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isRecordingLog = false)) }
+            emitMessage("หยุดบันทึก Log แล้ว (${current.recordedFrames.size} เฟรม)")
+        } else {
+            recordStartMs = System.currentTimeMillis()
+            _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isRecordingLog = true)) }
+            emitMessage("เริ่มบันทึกค่าจริงลง Datalogger แล้ว")
+        }
+    }
+
+    fun clearRecordedLog() {
+        _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(recordedFrames = emptyList(), isRecordingLog = false)) }
+        emitMessage("ล้างข้อมูล Log ที่บันทึกไว้แล้ว")
+    }
+
+    fun buildDatalogCsv(): String = com.example.hardware.DataloggerEngine.exportLogCsv(_uiState.value.liveDiagnostic.recordedFrames)
+
+    fun loadReplayCsv(fileName: String, csvText: String) {
+        replayJob?.cancel()
+        val frames = com.example.hardware.DataloggerEngine.parseLogCsv(csvText)
+        if (frames.isEmpty()) {
+            emitMessage("ไม่พบเฟรมข้อมูลในไฟล์ Log CSV")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                liveDiagnostic = it.liveDiagnostic.copy(
+                    replayFrames = frames,
+                    replayIndex = 0,
+                    isReplaying = false,
+                    replayFileName = fileName
+                )
+            )
+        }
+        emitMessage("โหลดไฟล์ Log \"$fileName\" (${frames.size} เฟรม) พร้อม Replay บน Heatmap")
+    }
+
+    fun seekReplayIndex(index: Int) {
+        val maxIdx = _uiState.value.liveDiagnostic.replayFrames.lastIndex.coerceAtLeast(0)
+        _uiState.update {
+            it.copy(liveDiagnostic = it.liveDiagnostic.copy(replayIndex = index.coerceIn(0, maxIdx)))
+        }
+    }
+
+    fun toggleReplayPlayback() {
+        val session = _uiState.value.liveDiagnostic
+        if (session.replayFrames.isEmpty()) return
+        if (session.isReplaying) {
+            replayJob?.cancel()
+            replayJob = null
+            _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isReplaying = false)) }
+            return
+        }
+        _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isReplaying = true)) }
+        replayJob = viewModelScope.launch {
+            var idx = _uiState.value.liveDiagnostic.replayIndex
+            val frames = _uiState.value.liveDiagnostic.replayFrames
+            while (isActive && idx < frames.size) {
+                _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(replayIndex = idx)) }
+                delay(180L)
+                idx++
+            }
+            _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isReplaying = false)) }
+        }
+    }
+
+    fun inspectBinFile(fileName: String, rawBytes: ByteArray) {
+        if (rawBytes.size > com.example.hardware.BinFileInspector.MAX_INSPECT_BYTES) {
+            emitMessage("ไฟล์ใหญ่เกิน 2MB กรุณาเลือกไฟล์ ROM กล่อง ECU (64KB–1MB)")
+            return
+        }
+        val result = com.example.hardware.BinFileInspector.inspect(fileName, rawBytes)
+        _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(binInspection = result)) }
+        emitMessage("ตรวจสอบไฟล์ $fileName เรียบร้อย (CRC-32: ${result.crc32Hex})")
+    }
+
+    fun readDtcCodes() {
+        val client = diagnosticClient ?: return
+        if (!client.isConnected()) return
+        viewModelScope.launch {
+            val codes = client.readDtcCodes()
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        dtcCodes = codes,
+                        protocolLog = (s.liveDiagnostic.protocolLog + "DTC Read → ${codes.size} code(s)").takeLast(12)
+                    )
+                )
+            }
+            emitMessage(if (codes.isEmpty()) "ไม่พบโค้ดผิดปกติ (0 DTC)" else "พบโค้ดผิดปกติ ${codes.size} รายการ")
+        }
+    }
+
+    fun clearDtcCodes() {
+        if (_uiState.value.liveDiagnostic.safetyGate.blockWriteActions) {
+            emitMessage("Safety Gate บล็อกคำสั่งลบโค้ด — กรุณาตรวจไฟแบตและความร้อนเครื่องก่อน")
+            return
+        }
+        val client = diagnosticClient ?: return
+        if (!client.isConnected()) return
+        viewModelScope.launch {
+            client.clearDtcCodes().onSuccess { raw ->
+                _uiState.update { s ->
+                    s.copy(
+                        liveDiagnostic = s.liveDiagnostic.copy(
+                            dtcCodes = emptyList(),
+                            protocolLog = (s.liveDiagnostic.protocolLog + "DTC Clear ← $raw").takeLast(12)
+                        )
+                    )
+                }
+                emitMessage("ส่งคำสั่งลบโค้ดเสีย (Mode 04) แล้ว")
+            }.onFailure { err ->
+                emitMessage(err.message ?: "ลบโค้ดไม่สำเร็จ")
+            }
+        }
+    }
+
+    fun sendHondaKlineInit() {
+        if (_uiState.value.liveDiagnostic.safetyGate.blockWriteActions) {
+            emitMessage("Safety Gate บล็อกคำสั่ง Init — กรุณาตรวจไฟแบตและความร้อนเครื่องก่อน")
+            return
+        }
+        val client = diagnosticClient ?: return
+        viewModelScope.launch {
+            val res = client.sendHondaKlineInit { line ->
+                _uiState.update { s ->
+                    s.copy(liveDiagnostic = s.liveDiagnostic.copy(protocolLog = (s.liveDiagnostic.protocolLog + line).takeLast(12)))
+                }
+            }
+            res.onSuccess { msg -> emitMessage("K-Line: $msg") }
+                .onFailure { err -> emitMessage(err.message ?: "ส่งคำสั่ง K-Line ไม่สำเร็จ") }
+        }
+    }
+
+    // --- Existing Speed / Build / Dyno Logic ---
 
     fun updateSpeedConditions(transform: (SpeedTestConditions) -> SpeedTestConditions) {
         stopSpeedRun()
@@ -255,7 +834,7 @@ class MotoTuneViewModel(
         stopAllRuns()
         _uiState.update { state ->
             val fixed = action.apply(state.config)
-            val sim = EnginePhysicsCalculator.calculate(fixed)
+            val sim = EnginePhysicsCalculator.calculate(fixed, state.ecuCalibration)
             val speedRes = SpeedTestSimulator.simulate(sim, state.speedConditions)
             state.copy(
                 config = fixed,
@@ -270,12 +849,21 @@ class MotoTuneViewModel(
 
     fun loadPreset(preset: TuningPreset) {
         stopAllRuns()
-        val sim = EnginePhysicsCalculator.calculate(preset.config)
+        val platform = EnginePlatforms.resolve(preset.config.platformId, preset.config.modelYearId)
+        val ecu = EcuMapEngine.defaultCalibration(platform, preset.config, enabled = false)
+        val sim = EnginePhysicsCalculator.calculate(preset.config, ecu)
         val cond = SpeedTestSimulator.defaultConditionsFor(sim.platform)
         val speedRes = SpeedTestSimulator.simulate(sim, cond)
+        ecuUndoStack.clear()
+        ecuRedoStack.clear()
         _uiState.update {
             it.copy(
                 config = preset.config,
+                ecuBaseline = ecu,
+                ecuCalibration = ecu,
+                ecuLockedCells = emptySet(),
+                ecuUndoCount = 0,
+                ecuRedoCount = 0,
                 simulation = sim,
                 speedConditions = cond,
                 speedResult = speedRes,
@@ -292,12 +880,21 @@ class MotoTuneViewModel(
     fun loadSavedBuild(build: SavedBuildEntity) {
         stopAllRuns()
         val cfg = build.toEngineConfig()
-        val sim = EnginePhysicsCalculator.calculate(cfg)
+        val platform = EnginePlatforms.resolve(cfg.platformId, cfg.modelYearId)
+        val ecu = EcuMapEngine.defaultCalibration(platform, cfg, enabled = false)
+        val sim = EnginePhysicsCalculator.calculate(cfg, ecu)
         val cond = SpeedTestSimulator.defaultConditionsFor(sim.platform)
         val speedRes = SpeedTestSimulator.simulate(sim, cond)
+        ecuUndoStack.clear()
+        ecuRedoStack.clear()
         _uiState.update {
             it.copy(
                 config = cfg,
+                ecuBaseline = ecu,
+                ecuCalibration = ecu,
+                ecuLockedCells = emptySet(),
+                ecuUndoCount = 0,
+                ecuRedoCount = 0,
                 simulation = sim,
                 speedConditions = cond,
                 speedResult = speedRes,
@@ -497,10 +1094,72 @@ class MotoTuneViewModel(
         }
     }
 
-    class Factory(private val repository: GarageRepository) : ViewModelProvider.Factory {
+    // --- Real Road GPS Speed & Drag Tracker ---
+
+    fun startRealGps() {
+        val tracker = gpsTracker ?: run {
+            emitMessage("ไม่พบโมดูล GPS บนอุปกรณ์นี้")
+            return
+        }
+        gpsDragEngine.startTracking()
+        _uiState.update { it.copy(gpsState = gpsDragEngine.state) }
+        val result = tracker.start(
+            onFix = { fix ->
+                val updated = gpsDragEngine.onFix(fix)
+                _uiState.update { it.copy(gpsState = updated) }
+            },
+            onProviderState = { msg ->
+                _uiState.update { s ->
+                    s.copy(gpsState = s.gpsState.copy(statusMessage = msg))
+                }
+            }
+        )
+        result.onFailure { err ->
+            val msg = err.message ?: "เปิด GPS ไม่สำเร็จ"
+            gpsDragEngine.markError(msg)
+            _uiState.update { it.copy(gpsState = gpsDragEngine.state) }
+            emitMessage(msg)
+        }
+    }
+
+    fun stopRealGps() {
+        gpsTracker?.stop()
+        gpsDragEngine.stopTracking()
+        _uiState.update { it.copy(gpsState = gpsDragEngine.state) }
+        emitMessage("หยุดจับสัญญาณ GPS แล้ว")
+    }
+
+    fun armRealGpsLaunch() {
+        if (!_uiState.value.gpsState.isTracking) return
+        gpsDragEngine.armLaunch()
+        _uiState.update { it.copy(gpsState = gpsDragEngine.state) }
+        emitMessage("พร้อมออกตัว! บิดออกตัวเกิน 2.5 km/h เพื่อจับเวลาอัตโนมัติ")
+    }
+
+    fun buildRealGpsCsv(): String {
+        val s = _uiState.value
+        return com.example.hardware.GpsDragEngine.exportCsv(
+            s.gpsState,
+            "${s.simulation.platform.name} (${s.simulation.platform.yearLabel})"
+        )
+    }
+
+    override fun onCleared() {
+        obdPollJob?.cancel()
+        replayJob?.cancel()
+        gpsTracker?.stop()
+        diagnosticClient?.disconnect()
+        super.onCleared()
+    }
+
+    class Factory(
+        private val repository: GarageRepository,
+        private val diagnosticClient: LiveDiagnosticClient? = null,
+        private val gpsTracker: com.example.hardware.RealGpsTracker? = null
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MotoTuneViewModel(repository) as T
+            return MotoTuneViewModel(repository, diagnosticClient, gpsTracker) as T
         }
     }
 }
