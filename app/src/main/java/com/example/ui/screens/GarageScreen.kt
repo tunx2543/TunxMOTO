@@ -54,6 +54,8 @@ import com.example.domain.EnginePhysicsCalculator
 import com.example.domain.EnginePlatforms
 import com.example.domain.RiskItem
 import com.example.domain.RiskSeverity
+import com.example.ui.components.BuildCompareCard
+import com.example.ui.components.BuildSheetCard
 import com.example.ui.components.SafetyScoreRing
 import com.example.ui.components.SeverityBadge
 import com.example.ui.theme.ChassisOutline
@@ -81,6 +83,7 @@ fun GarageScreen(
     onLoadPreset: (TuningPreset) -> Unit,
     onLoadSavedBuild: (SavedBuildEntity) -> Unit,
     onDeleteSavedBuild: (Int) -> Unit,
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sim = uiState.simulation
@@ -171,6 +174,24 @@ fun GarageScreen(
                     }
                 }
             }
+        }
+
+        // 1.5 Budget Estimator & Mechanic Build Sheet Export
+        item {
+            BuildSheetCard(
+                simulation = sim,
+                buildTitle = uiState.activeBuildLabel,
+                onNotify = onNotify
+            )
+        }
+
+        // 1.6 Side-by-Side Build Compare (A vs B)
+        item {
+            BuildCompareCard(
+                currentSim = sim,
+                savedBuilds = savedBuilds,
+                presets = presets
+            )
         }
 
         // 2. Risk & Auto-Fix Audit Header

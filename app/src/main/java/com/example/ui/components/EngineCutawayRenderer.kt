@@ -65,7 +65,9 @@ private data class EngineDrawLayout(
 fun DrawScope.drawRealisticEngineCutaway(
     simulation: SimulationResult,
     snap: EngineCycleSnapshot,
-    viewportWidth: Float = size.width
+    viewportWidth: Float = size.width,
+    xrayMode: Boolean = false,
+    showVectors: Boolean = true
 ) {
     val cfg = simulation.config
     val platform = simulation.platform
@@ -151,10 +153,29 @@ fun DrawScope.drawRealisticEngineCutaway(
     drawCutawayBackdrop(layout, snap, viewportWidth)
 
     // Layer 1: Crankcase housing, oil sump mist & outer aluminum block/cooling jacket or fins
-    drawCrankcaseAndBlock(layout, simulation, snap)
+    if (!xrayMode) {
+        drawCrankcaseAndBlock(layout, simulation, snap)
+    } else {
+        drawXrayHousingOverlay(layout, simulation)
+    }
 
     // Layer 2: Inside cylinder bore wall honing & oil film sheen
-    drawCylinderBoreInterior(layout, snap)
+    if (!xrayMode) {
+        drawCylinderBoreInterior(layout, snap)
+    } else {
+        drawLine(
+            color = TelemetryCyan.copy(alpha = 0.45f),
+            start = Offset(layout.centerX - layout.halfBorePx, layout.chamberTopY),
+            end = Offset(layout.centerX - layout.halfBorePx, layout.crankY - layout.crankcaseRadiusPx * 0.35f),
+            strokeWidth = 1.4f
+        )
+        drawLine(
+            color = TelemetryCyan.copy(alpha = 0.45f),
+            start = Offset(layout.centerX + layout.halfBorePx, layout.chamberTopY),
+            end = Offset(layout.centerX + layout.halfBorePx, layout.crankY - layout.crankcaseRadiusPx * 0.35f),
+            strokeWidth = 1.4f
+        )
+    }
 
     // Layer 3: Intake & Exhaust curved ports + animated air/fuel mist or exhaust plumes
     drawPortsAndGasFlow(layout, simulation, snap)
@@ -175,7 +196,9 @@ fun DrawScope.drawRealisticEngineCutaway(
     drawPistonAssembly(layout, simulation, snap)
 
     // Layer 9: Cylinder head deck gasket/spacer + machined head walls
-    drawCylinderHead(layout, simulation, snap)
+    if (!xrayMode) {
+        drawCylinderHead(layout, simulation, snap)
+    }
 
     // Layer 10: Animated Intake & Exhaust Valves, dynamically compressing coil springs & Cam Lobes
     drawValvetrainAndCams(layout, simulation, snap)
@@ -185,6 +208,11 @@ fun DrawScope.drawRealisticEngineCutaway(
 
     // Layer 12: Engineering CAD reference lines (TDC / BDC ticks & PTV warning pulse)
     drawCadAnnotations(layout, simulation, snap)
+
+    // Layer 13: Optional dynamic force & gas-flow vector arrows
+    if (showVectors) {
+        drawForceAndFlowVectors(layout, snap)
+    }
 }
 
 private fun DrawScope.drawCutawayBackdrop(
@@ -1523,4 +1551,132 @@ private fun DrawScope.drawCadAnnotations(
             style = Stroke(width = 2f)
         )
     }
+}
+
+private fun DrawScope.drawXrayHousingOverlay(
+    l: EngineDrawLayout,
+    simulation: SimulationResult
+) {
+    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
+    val wireColor = TelemetryCyan.copy(alpha = 0.38f)
+
+    // Wireframe crankcase silhouette
+    drawCircle(
+        color = wireColor,
+        radius = l.crankcaseRadiusPx + 10f,
+        center = Offset(l.centerX, l.crankY),
+        style = Stroke(width = 1.4f, pathEffect = dash)
+    )
+    // Wireframe cylinder block outer boundary
+    val blockBottomY = l.crankY - l.crankcaseRadiusPx * 0.45f
+    drawRoundRect(
+        color = wireColor,
+        topLeft = Offset(l.centerX - l.blockOuterHalfW, l.headTopY),
+        size = Size(l.blockOuterHalfW * 2f, (blockBottomY - l.headTopY).coerceAtLeast(30f)),
+        cornerRadius = CornerRadius(6f, 6f),
+        style = Stroke(width = 1.2f, pathEffect = dash)
+    )
+    // Highlight sleeve thickness even in X-Ray mode
+    val sleeveColor = when {
+        simulation.config.boreMm > simulation.platform.maxBoreMm -> StatusCritical.copy(alpha = 0.6f)
+        simulation.sleeveWallMm < 2.0f -> StatusWarning.copy(alpha = 0.55f)
+        else -> Color(0xFF94A3B8).copy(alpha = 0.32f)
+    }
+    drawRect(
+        color = sleeveColor,
+        topLeft = Offset(l.centerX - l.halfBorePx - l.sleevePx, l.deckY),
+        size = Size(l.sleevePx, (blockBottomY - l.deckY + 8f).coerceAtLeast(24f))
+    )
+    drawRect(
+        color = sleeveColor,
+        topLeft = Offset(l.centerX + l.halfBorePx, l.deckY),
+        size = Size(l.sleevePx, (blockBottomY - l.deckY + 8f).coerceAtLeast(24f))
+    )
+}
+
+private fun DrawScope.drawForceAndFlowVectors(
+    l: EngineDrawLayout,
+    snap: EngineCycleSnapshot
+) {
+    // 1. Downward Combustion / Compression Force Vector on piston crown
+    val pNorm = ((snap.cylinderPressureBar - 2.0f) / 70f).coerceIn(0f, 1f)
+    if (pNorm > 0.10f) {
+        val len = 14f + pNorm * 28f
+        val topY = (l.pistonCrownY - len - 4f).coerceAtLeast(l.chamberTopY + 4f)
+        val endY = l.pistonCrownY - 2f
+        if (endY - topY > 8f) {
+            val vecColor = lerp(Color(0xFFFDE047), RacingOrange, pNorm)
+            drawVectorArrow(
+                start = Offset(l.centerX, topY),
+                end = Offset(l.centerX, endY),
+                color = vecColor.copy(alpha = 0.90f),
+                strokeW = 2.6f + pNorm * 1.4f,
+                headSize = 7f
+            )
+        }
+    }
+
+    // 2. Lateral Side-Thrust Vector pushing piston skirt against cylinder wall
+    if (snap.sideThrustFactor > 0.18f) {
+        val pushLeft = snap.rodAngleRad > 0f
+        val startX = if (pushLeft) l.centerX - l.halfBorePx + 3f else l.centerX + l.halfBorePx - 3f
+        val dir = if (pushLeft) -1f else 1f
+        val len = 12f + snap.sideThrustFactor * 20f
+        val vy = l.pistonWristY
+        drawVectorArrow(
+            start = Offset(startX, vy),
+            end = Offset(startX + dir * len, vy),
+            color = RacingOrange.copy(alpha = 0.55f + snap.sideThrustFactor * 0.4f),
+            strokeW = 2.4f,
+            headSize = 6f
+        )
+    }
+
+    // 3. Intake Air-Fuel Flow Arrow
+    if (snap.intakeMistAlpha > 0.15f) {
+        val portY = l.chamberTopY - 20f
+        val leftOuter = l.centerX - l.blockOuterHalfW - 20f
+        drawVectorArrow(
+            start = Offset(leftOuter + 2f, portY - 8f),
+            end = Offset(leftOuter + 28f, portY + 2f),
+            color = TelemetryCyan.copy(alpha = snap.intakeMistAlpha * 0.95f),
+            strokeW = 2.4f,
+            headSize = 6.5f
+        )
+    }
+
+    // 4. Exhaust Gas Flow Arrow
+    if (snap.exhaustPlumeAlpha > 0.15f) {
+        val portY = l.chamberTopY - 20f
+        val rightOuter = l.centerX + l.blockOuterHalfW + 20f
+        drawVectorArrow(
+            start = Offset(rightOuter - 28f, portY + 2f),
+            end = Offset(rightOuter - 2f, portY - 8f),
+            color = RacingOrange.copy(alpha = snap.exhaustPlumeAlpha * 0.95f),
+            strokeW = 2.4f,
+            headSize = 6.5f
+        )
+    }
+}
+
+private fun DrawScope.drawVectorArrow(
+    start: Offset,
+    end: Offset,
+    color: Color,
+    strokeW: Float,
+    headSize: Float
+) {
+    val dx = end.x - start.x
+    val dy = end.y - start.y
+    val len = hypot(dx, dy).coerceAtLeast(1f)
+    val ux = dx / len
+    val uy = dy / len
+    val px = -uy
+    val py = ux
+
+    drawLine(color = color, start = start, end = end, strokeWidth = strokeW, cap = StrokeCap.Round)
+    val wing1 = Offset(end.x - ux * headSize + px * (headSize * 0.58f), end.y - uy * headSize + py * (headSize * 0.58f))
+    val wing2 = Offset(end.x - ux * headSize - px * (headSize * 0.58f), end.y - uy * headSize - py * (headSize * 0.58f))
+    drawLine(color = color, start = end, end = wing1, strokeWidth = strokeW, cap = StrokeCap.Round)
+    drawLine(color = color, start = end, end = wing2, strokeWidth = strokeW, cap = StrokeCap.Round)
 }

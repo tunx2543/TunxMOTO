@@ -60,7 +60,20 @@ data class EngineCycleSnapshot(
     val intakeMistAlpha: Float,          // 0..1 cool air-fuel mist entering intake port
     val firingRecoilPx: Float,           // subtle damped physical recoil impulse
     val ptvWarningActive: Boolean,       // true when open valve gets dangerously close to piston crown
-    val gasTemperatureNorm: Float        // 0 = cool blue intake, 1 = searing white-orange peak
+    val gasTemperatureNorm: Float,       // 0 = cool blue intake, 1 = searing white-orange peak
+    val instantVolumeNorm: Float,        // 0 = TDC clearance vol, 1 = BDC max vol
+    val intakeOpenDeg: Float,
+    val intakeCloseDeg: Float,
+    val exhaustOpenDeg: Float,
+    val exhaustCloseDeg: Float,
+    val overlapDeg: Float
+)
+
+data class PvSample(
+    val cycleDeg: Float,
+    val volumeNorm: Float,
+    val pressureBar: Float,
+    val phase: StrokePhase
 )
 
 object EngineKinematics {
@@ -280,8 +293,34 @@ object EngineKinematics {
             intakeMistAlpha = intakeMist,
             firingRecoilPx = recoil,
             ptvWarningActive = ptvWarning,
-            gasTemperatureNorm = gasTemp
+            gasTemperatureNorm = gasTemp,
+            instantVolumeNorm = ((currentVol - clearanceVol) / (maxVol - clearanceVol)).coerceIn(0f, 1f),
+            intakeOpenDeg = intakeOpen,
+            intakeCloseDeg = intakeClose,
+            exhaustOpenDeg = exhaustOpen,
+            exhaustCloseDeg = exhaustClose,
+            overlapDeg = ((720f - intakeOpen) + (exhaustClose - 720f).coerceAtLeast(0f)).coerceIn(0f, 120f)
         )
+    }
+
+    /**
+     * Generates a closed 720° Pressure–Volume indicator loop for live P–V diagram visualization.
+     */
+    fun computePvLoop(simulation: SimulationResult, rpm: Int, steps: Int = 72): List<PvSample> {
+        val out = ArrayList<PvSample>(steps + 1)
+        for (i in 0..steps) {
+            val deg = (i.toFloat() / steps) * 720f
+            val s = computeSnapshot(simulation, deg, rpm, slowMoScale = 1f, isRunning = true)
+            out.add(
+                PvSample(
+                    cycleDeg = deg,
+                    volumeNorm = s.instantVolumeNorm,
+                    pressureBar = s.cylinderPressureBar,
+                    phase = s.phase
+                )
+            )
+        }
+        return out
     }
 
     /**

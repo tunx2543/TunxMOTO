@@ -301,6 +301,7 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                             onLoadPreset = viewModel::loadPreset,
                             onLoadSavedBuild = viewModel::loadSavedBuild,
                             onDeleteSavedBuild = viewModel::deleteBuild,
+                            onNotify = viewModel::notifyMessage,
                             modifier = contentModifier
                         )
                     }
