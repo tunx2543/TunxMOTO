@@ -135,7 +135,7 @@ fun TuneScreen(
                         .height(152.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_hero_mechanic),
+                        painter = painterResource(id = R.drawable.tunxmoto_cover),
                         contentDescription = stringResource(R.string.cd_engine_hero),
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.CenterEnd,
