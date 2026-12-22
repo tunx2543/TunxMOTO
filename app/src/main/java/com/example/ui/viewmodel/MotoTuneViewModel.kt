@@ -10,8 +10,13 @@ import com.example.domain.EngineConfig
 import com.example.domain.EnginePhysicsCalculator
 import com.example.domain.EnginePlatform
 import com.example.domain.EnginePlatforms
+import com.example.domain.ModelYearVariant
+import com.example.domain.PartCatalogItem
 import com.example.domain.RiskItem
 import com.example.domain.SimulationResult
+import com.example.domain.SpeedTestConditions
+import com.example.domain.SpeedTestResult
+import com.example.domain.SpeedTestSimulator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +39,11 @@ enum class MainTab {
     GARAGE
 }
 
+enum class TestMode {
+    DYNO,
+    SPEED
+}
+
 data class DynoRunState(
     val isRunning: Boolean = false,
     val hasCompletedRun: Boolean = false,
@@ -47,12 +57,30 @@ data class DynoRunState(
     val triggeredAlert: String? = null
 )
 
+data class SpeedLiveState(
+    val isRunning: Boolean = false,
+    val hasCompletedRun: Boolean = false,
+    val liveTimeSec: Float? = null,
+    val liveSpeedKmh: Float = 0f,
+    val liveDistanceM: Float = 0f,
+    val liveRpm: Int = 2500,
+    val liveGear: Int = 1,
+    val liveAccelG: Float = 0f
+)
+
 data class MotoTuneUiState(
     val activeTab: MainTab = MainTab.TUNE,
+    val testMode: TestMode = TestMode.DYNO,
     val config: EngineConfig = EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125),
     val simulation: SimulationResult = EnginePhysicsCalculator.calculate(
         EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125)
     ),
+    val speedConditions: SpeedTestConditions = SpeedTestSimulator.defaultConditionsFor(EnginePlatforms.WAVE_125),
+    val speedResult: SpeedTestResult = SpeedTestSimulator.simulate(
+        EnginePhysicsCalculator.calculate(EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125)),
+        SpeedTestSimulator.defaultConditionsFor(EnginePlatforms.WAVE_125)
+    ),
+    val speedLive: SpeedLiveState = SpeedLiveState(),
     val assembledPartIds: Set<String> = emptySet(),
     val dynoState: DynoRunState = DynoRunState(),
     val activeBuildLabel: String = "${EnginePlatforms.WAVE_125.yearLabel} เดิมโรงงาน"
@@ -78,20 +106,30 @@ class MotoTuneViewModel(
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
 
     private var dynoJob: Job? = null
+    private var speedJob: Job? = null
 
     fun selectTab(tab: MainTab) {
         _uiState.update { it.copy(activeTab = tab) }
     }
 
+    fun selectTestMode(mode: TestMode) {
+        _uiState.update { it.copy(testMode = mode) }
+    }
+
     fun selectPlatform(platform: EnginePlatform) {
-        stopDynoRun()
+        stopAllRuns()
         val resolved = EnginePlatforms.resolve(platform.id, platform.modelYearId)
         val stockConfig = EnginePlatforms.stockConfigFor(resolved)
         val sim = EnginePhysicsCalculator.calculate(stockConfig)
+        val cond = SpeedTestSimulator.defaultConditionsFor(resolved)
+        val speedRes = SpeedTestSimulator.simulate(sim, cond)
         _uiState.update {
             it.copy(
                 config = stockConfig,
                 simulation = sim,
+                speedConditions = cond,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
                 assembledPartIds = emptySet(),
                 dynoState = DynoRunState(liveTempC = if (resolved.isLiquidCooled) 82f else 94f),
                 activeBuildLabel = "${resolved.yearLabel} · ${resolved.partPrefix}"
@@ -104,16 +142,21 @@ class MotoTuneViewModel(
         selectPlatform(EnginePlatforms.byId(platformId))
     }
 
-    fun selectModelYear(variant: com.example.domain.ModelYearVariant) {
+    fun selectModelYear(variant: ModelYearVariant) {
         val currentId = _uiState.value.config.platformId
         val resolved = EnginePlatforms.resolve(currentId, variant.id)
-        stopDynoRun()
+        stopAllRuns()
         val stockConfig = EnginePlatforms.stockConfigFor(resolved)
         val sim = EnginePhysicsCalculator.calculate(stockConfig)
+        val cond = SpeedTestSimulator.defaultConditionsFor(resolved)
+        val speedRes = SpeedTestSimulator.simulate(sim, cond)
         _uiState.update {
             it.copy(
                 config = stockConfig,
                 simulation = sim,
+                speedConditions = cond,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
                 assembledPartIds = emptySet(),
                 dynoState = DynoRunState(liveTempC = if (resolved.isLiquidCooled) 82f else 94f),
                 activeBuildLabel = "ปี ${variant.yearRange} · ${variant.partPrefix}"
@@ -122,15 +165,18 @@ class MotoTuneViewModel(
         emitMessage("เลือกปีรถ ${variant.yearRange} (${variant.partPrefix})")
     }
 
-    fun applyCatalogPart(part: com.example.domain.PartCatalogItem) {
+    fun applyCatalogPart(part: PartCatalogItem) {
         val transform = part.applyToConfig ?: return
-        stopDynoRun()
+        stopAllRuns()
         _uiState.update { state ->
             val updated = transform(state.config)
             val sim = EnginePhysicsCalculator.calculate(updated)
+            val speedRes = SpeedTestSimulator.simulate(sim, state.speedConditions)
             state.copy(
                 config = updated,
                 simulation = sim,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
                 activeTab = MainTab.TUNE,
                 activeBuildLabel = "ลองใส่: ${part.name}"
             )
@@ -143,19 +189,35 @@ class MotoTuneViewModel(
     }
 
     fun updateConfig(transform: (EngineConfig) -> EngineConfig) {
-        stopDynoRun()
+        stopAllRuns()
         _uiState.update { state ->
             val updated = transform(state.config)
             val sim = EnginePhysicsCalculator.calculate(updated)
+            val speedRes = SpeedTestSimulator.simulate(sim, state.speedConditions)
             state.copy(
                 config = updated,
                 simulation = sim,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
                 dynoState = state.dynoState.copy(
                     sweepRpm = null,
                     hasCompletedRun = false,
                     triggeredAlert = null
                 ),
                 activeBuildLabel = "สเปกปรับแต่งเอง"
+            )
+        }
+    }
+
+    fun updateSpeedConditions(transform: (SpeedTestConditions) -> SpeedTestConditions) {
+        stopSpeedRun()
+        _uiState.update { state ->
+            val nextCond = transform(state.speedConditions)
+            val nextSpeed = SpeedTestSimulator.simulate(state.simulation, nextCond)
+            state.copy(
+                speedConditions = nextCond,
+                speedResult = nextSpeed,
+                speedLive = SpeedLiveState()
             )
         }
     }
@@ -190,13 +252,16 @@ class MotoTuneViewModel(
 
     fun applyAutoFix(risk: RiskItem) {
         val action = risk.autoFix ?: return
-        stopDynoRun()
+        stopAllRuns()
         _uiState.update { state ->
             val fixed = action.apply(state.config)
             val sim = EnginePhysicsCalculator.calculate(fixed)
+            val speedRes = SpeedTestSimulator.simulate(sim, state.speedConditions)
             state.copy(
                 config = fixed,
                 simulation = sim,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
                 dynoState = DynoRunState(liveTempC = if (sim.platform.isLiquidCooled) 84f else 96f)
             )
         }
@@ -204,12 +269,17 @@ class MotoTuneViewModel(
     }
 
     fun loadPreset(preset: TuningPreset) {
-        stopDynoRun()
+        stopAllRuns()
         val sim = EnginePhysicsCalculator.calculate(preset.config)
+        val cond = SpeedTestSimulator.defaultConditionsFor(sim.platform)
+        val speedRes = SpeedTestSimulator.simulate(sim, cond)
         _uiState.update {
             it.copy(
                 config = preset.config,
                 simulation = sim,
+                speedConditions = cond,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
                 assembledPartIds = emptySet(),
                 dynoState = DynoRunState(liveTempC = if (sim.platform.isLiquidCooled) 82f else 94f),
                 activeBuildLabel = preset.title,
@@ -220,13 +290,18 @@ class MotoTuneViewModel(
     }
 
     fun loadSavedBuild(build: SavedBuildEntity) {
-        stopDynoRun()
+        stopAllRuns()
         val cfg = build.toEngineConfig()
         val sim = EnginePhysicsCalculator.calculate(cfg)
+        val cond = SpeedTestSimulator.defaultConditionsFor(sim.platform)
+        val speedRes = SpeedTestSimulator.simulate(sim, cond)
         _uiState.update {
             it.copy(
                 config = cfg,
                 simulation = sim,
+                speedConditions = cond,
+                speedResult = speedRes,
+                speedLive = SpeedLiveState(),
                 assembledPartIds = emptySet(),
                 dynoState = DynoRunState(liveTempC = if (sim.platform.isLiquidCooled) 82f else 94f),
                 activeBuildLabel = build.name,
@@ -264,7 +339,7 @@ class MotoTuneViewModel(
     }
 
     fun startDynoRun() {
-        stopDynoRun()
+        stopAllRuns()
         val sim = _uiState.value.simulation
         val curve = sim.dynoCurve
         if (curve.isEmpty()) return
@@ -284,7 +359,6 @@ class MotoTuneViewModel(
                 )
             }
 
-            // Smooth sweep up through dyno curve
             for (point in curve) {
                 val hitAlert = alertMsg != null && alertRpm != null && point.rpm >= alertRpm
                 _uiState.update {
@@ -302,7 +376,7 @@ class MotoTuneViewModel(
                         )
                     )
                 }
-                delay(75L)
+                delay(70L)
             }
 
             val peakPoint = curve.minByOrNull { abs(it.rpm - sim.peakHpRpm) } ?: curve.last()
@@ -331,16 +405,90 @@ class MotoTuneViewModel(
         }
     }
 
+    fun startSpeedRun() {
+        stopAllRuns()
+        val result = _uiState.value.speedResult
+        val samples = result.samples
+        if (samples.isEmpty()) return
+
+        speedJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    speedLive = SpeedLiveState(
+                        isRunning = true,
+                        hasCompletedRun = false,
+                        liveTimeSec = 0f,
+                        liveSpeedKmh = 0f,
+                        liveDistanceM = 0f,
+                        liveRpm = samples.first().rpm,
+                        liveGear = samples.first().gear,
+                        liveAccelG = samples.first().accelG
+                    )
+                )
+            }
+
+            val stepDelayMs = (4200L / samples.size).coerceIn(22L, 65L)
+            for (s in samples) {
+                _uiState.update {
+                    it.copy(
+                        speedLive = SpeedLiveState(
+                            isRunning = true,
+                            hasCompletedRun = false,
+                            liveTimeSec = s.timeSec,
+                            liveSpeedKmh = s.speedKmh,
+                            liveDistanceM = s.distanceM,
+                            liveRpm = s.rpm,
+                            liveGear = s.gear,
+                            liveAccelG = s.accelG
+                        )
+                    )
+                }
+                delay(stepDelayMs)
+            }
+
+            _uiState.update {
+                it.copy(
+                    speedLive = SpeedLiveState(
+                        isRunning = false,
+                        hasCompletedRun = true,
+                        liveTimeSec = null,
+                        liveSpeedKmh = result.topSpeedKmh,
+                        liveDistanceM = samples.last().distanceM,
+                        liveRpm = result.topSpeedRpm,
+                        liveGear = result.topSpeedGear,
+                        liveAccelG = 0f
+                    )
+                )
+            }
+            _snackbarMessage.emit(
+                "จบการเทสความเร็ว! ท็อปสปีด ${String.format("%.1f", result.topSpeedKmh)} km/h · 400ม. ${String.format("%.2f", result.time400mSec)}s"
+            )
+        }
+    }
+
     fun stopDynoRun() {
         dynoJob?.cancel()
         dynoJob = null
         _uiState.update { state ->
             if (state.dynoState.isRunning) {
                 state.copy(dynoState = state.dynoState.copy(isRunning = false, sweepRpm = null))
-            } else {
-                state
-            }
+            } else state
         }
+    }
+
+    fun stopSpeedRun() {
+        speedJob?.cancel()
+        speedJob = null
+        _uiState.update { state ->
+            if (state.speedLive.isRunning) {
+                state.copy(speedLive = state.speedLive.copy(isRunning = false, liveTimeSec = null))
+            } else state
+        }
+    }
+
+    private fun stopAllRuns() {
+        stopDynoRun()
+        stopSpeedRun()
     }
 
     private fun emitMessage(msg: String) {

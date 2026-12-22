@@ -135,9 +135,10 @@ fun TuneScreen(
                         .height(152.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_hero_engine),
+                        painter = painterResource(id = R.drawable.img_hero_mechanic),
                         contentDescription = stringResource(R.string.cd_engine_hero),
                         contentScale = ContentScale.Crop,
+                        alignment = Alignment.CenterEnd,
                         modifier = Modifier.fillMaxSize()
                     )
                     Box(
@@ -145,9 +146,10 @@ fun TuneScreen(
                             .fillMaxSize()
                             .background(
                                 Brush.horizontalGradient(
-                                    0.0f to ObsidianBg.copy(alpha = 0.96f),
-                                    0.58f to ObsidianBg.copy(alpha = 0.80f),
-                                    1.0f to ObsidianBg.copy(alpha = 0.18f)
+                                    0.0f to ObsidianBg.copy(alpha = 0.92f),
+                                    0.46f to ObsidianBg.copy(alpha = 0.65f),
+                                    0.78f to ObsidianBg.copy(alpha = 0.08f),
+                                    1.0f to Color.Transparent
                                 )
                             )
                     )
@@ -518,11 +520,11 @@ fun TuneScreen(
             }
         }
 
-        // Tuning Module 1: Piston & Bore
+        // Tuning Module 1: Piston & Bore (with direct numeric input!)
         item {
             CollapsibleTuningCard(
                 title = "ลูกสูบและขนาดเสื้อสูบ",
-                subtitle = "Bore Size · วัสดุหัวลูก · ปะเก็นรองตีนเสื้อ",
+                subtitle = "พิมพ์เลขลูกสูบเองได้ · มีทรงหัวเรียบเดิม · ปะเก็น",
                 summaryBadge = "${EnginePhysicsCalculator.format1(cfg.boreMm)} mm",
                 icon = Icons.Rounded.Build,
                 accent = RacingOrange,
@@ -530,10 +532,92 @@ fun TuneScreen(
                 onToggle = { expandedSection = if (expandedSection == "piston") "" else "piston" },
                 testTag = "section_piston"
             ) {
+                var boreInputText by remember(cfg.boreMm) {
+                    val formatted = if (cfg.boreMm % 1f == 0f) cfg.boreMm.toInt().toString()
+                    else String.format("%.2f", cfg.boreMm).trimEnd('0').trimEnd('.')
+                    mutableStateOf(formatted)
+                }
+                val isInputError = remember(boreInputText) {
+                    val parsed = boreInputText.toFloatOrNull()
+                    boreInputText.isNotBlank() && (parsed == null || parsed < 38f || parsed > 95f)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = boreInputText,
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() || it == '.' }
+                            boreInputText = clean
+                        },
+                        label = { Text("ใส่ขนาดลูกสูบเอง (mm)") },
+                        singleLine = true,
+                        isError = isInputError,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
+                        ),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RacingOrange,
+                            unfocusedBorderColor = ChassisOutline
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("input_bore_exact")
+                    )
+                    Button(
+                        onClick = {
+                            val parsed = boreInputText.toFloatOrNull()
+                            if (parsed != null && parsed in 38f..95f) {
+                                onUpdateConfig { it.copy(boreMm = parsed) }
+                            }
+                        },
+                        enabled = !isInputError && boreInputText.toFloatOrNull() != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = RacingOrange),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier.testTag("apply_bore_exact_button")
+                    ) {
+                        Text("ใช้ค่านี้", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+
+                // Quick Offset Pills
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(0f to "เดิม", 1f to "+1 mm", 2f to "+2 mm", 3f to "+3 mm", 5f to "+5 mm", 7f to "+7 mm").forEach { (offset, label) ->
+                        val targetBore = platform.stockBoreMm + offset
+                        val active = kotlin.math.abs(cfg.boreMm - targetBore) < 0.05f
+                        androidx.compose.material3.FilterChip(
+                            selected = active,
+                            onClick = { onUpdateConfig { it.copy(boreMm = targetBore) } },
+                            label = { Text("$label (${String.format("%.1f", targetBore)})", style = MaterialTheme.typography.labelSmall) },
+                            colors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RacingOrangeContainer,
+                                selectedLabelColor = RacingOrange,
+                                containerColor = ChassisSurfaceHigh,
+                                labelColor = TextSecondary
+                            ),
+                            border = androidx.compose.material3.FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = active,
+                                borderColor = ChassisOutline,
+                                selectedBorderColor = RacingOrange
+                            ),
+                            modifier = Modifier.testTag("quick_bore_${offset.toInt()}")
+                        )
+                    }
+                }
+
                 TuningSliderRow(
-                    label = "ขนาดลูกสูบ (Bore)",
+                    label = "ปรับละเอียดด้วยสไลเดอร์",
                     valueText = "${EnginePhysicsCalculator.format1(cfg.boreMm)} mm",
-                    value = cfg.boreMm,
+                    value = cfg.boreMm.coerceIn(platform.stockBoreMm, platform.maxBoreMm + 3.0f),
                     range = platform.stockBoreMm..(platform.maxBoreMm + 3.0f),
                     step = 0.5f,
                     helperText = "เดิมโรงงาน ${EnginePhysicsCalculator.format1(platform.stockBoreMm)} mm · แคร้งรับสูงสุด ~${EnginePhysicsCalculator.format1(platform.maxBoreMm)} mm",
@@ -541,7 +625,7 @@ fun TuneScreen(
                     testTag = "slider_bore"
                 )
                 OptionChipRow(
-                    label = "ประเภทลูกสูบ",
+                    label = "ทรงหัวลูกสูบและวัสดุ",
                     options = PistonType.entries,
                     selected = cfg.pistonType,
                     labelOf = { it.shortLabel },

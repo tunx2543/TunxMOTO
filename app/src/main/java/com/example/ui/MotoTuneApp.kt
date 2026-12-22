@@ -243,8 +243,12 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                         )
                         MainTab.DYNO -> DynoScreen(
                             uiState = uiState,
+                            onSelectTestMode = viewModel::selectTestMode,
                             onStartDyno = viewModel::startDynoRun,
                             onStopDyno = viewModel::stopDynoRun,
+                            onStartSpeed = viewModel::startSpeedRun,
+                            onStopSpeed = viewModel::stopSpeedRun,
+                            onUpdateSpeedConditions = viewModel::updateSpeedConditions,
                             onGoToRisks = { viewModel.selectTab(MainTab.GARAGE) },
                             modifier = contentModifier
                         )

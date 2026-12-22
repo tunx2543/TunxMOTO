@@ -8,7 +8,9 @@ import com.example.domain.EcuType
 import com.example.domain.FuelType
 import com.example.domain.PartsCatalog
 import com.example.domain.PistonType
+import com.example.domain.RidingStance
 import com.example.domain.RodType
+import com.example.domain.SpeedTestSimulator
 import com.example.domain.ValveSpringType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,12 +24,37 @@ class EnginePhysicsCalculatorTest {
         val stock = EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125)
         val result = EnginePhysicsCalculator.calculate(stock)
 
-        // 52.4 x 57.9 mm ~= 124.8 cc
         assertEquals(124.8f, result.displacementCc, 0.5f)
         assertFalse(result.hasCriticalRisk)
         assertTrue("Safety score should be high for stock build", result.safetyScore >= 88)
         assertEquals(7, result.assemblySteps.size)
         assertTrue(result.dynoCurve.isNotEmpty())
+    }
+
+    @Test
+    fun flatTopOemPiston_raisesCompressionSlightlyOverStockCast() {
+        val base = EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125)
+        val stockRes = EnginePhysicsCalculator.calculate(base.copy(pistonType = PistonType.STOCK_CAST))
+        val flatRes = EnginePhysicsCalculator.calculate(base.copy(pistonType = PistonType.FLAT_TOP_OEM))
+
+        assertTrue(flatRes.staticCompressionRatio > stockRes.staticCompressionRatio)
+        assertFalse(flatRes.hasCriticalRisk)
+    }
+
+    @Test
+    fun speedTestSimulator_obeysDragAndWeightAndDistancePhysics() {
+        val stockCfg = EnginePlatforms.stockConfigFor(EnginePlatforms.CBR_150)
+        val sim = EnginePhysicsCalculator.calculate(stockCfg)
+        val baseCond = SpeedTestSimulator.defaultConditionsFor(sim.platform)
+
+        val upright = SpeedTestSimulator.simulate(sim, baseCond.copy(ridingStance = RidingStance.UPRIGHT))
+        val tucked = SpeedTestSimulator.simulate(sim, baseCond.copy(ridingStance = RidingStance.FULL_TUCK))
+        val heavyRider = SpeedTestSimulator.simulate(sim, baseCond.copy(riderWeightKg = 105f))
+
+        assertTrue("Distances must be ordered", tucked.time200mSec < tucked.time400mSec && tucked.time400mSec < tucked.time1000mSec)
+        assertTrue("Aero tuck should beat upright top speed", tucked.topSpeedKmh > upright.topSpeedKmh)
+        assertTrue("Heavier rider should accelerate slower", heavyRider.time400mSec > upright.time400mSec)
+        assertTrue("Should generate realistic telemetry samples", tucked.samples.size >= 15)
     }
 
     @Test

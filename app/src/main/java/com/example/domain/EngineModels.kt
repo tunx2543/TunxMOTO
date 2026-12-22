@@ -8,10 +8,46 @@ enum class PistonType(
     val strengthRating: Float,
     val description: String
 ) {
-    STOCK_CAST("ลูกหล่อเดิม", "ลูกหล่อ", 0.0f, 20.5f, 1.0f, "ทนทานสำหรับรอบเดิม ใช้งานทั่วไป"),
-    HI_COMP_CAST("ลูกหัวนูนหล่อ", "หัวนูน", 1.8f, 21.0f, 1.05f, "เพิ่มกำลังอัด ตอบสนองไวขึ้น"),
-    FORGED_FLAT("ลูกฟอร์จหัวแบน", "ฟอร์จแบน", 0.5f, 24.5f, 1.45f, "น้ำหนักเบา เหนียว ทนความร้อนและรอบสูง"),
-    FORGED_DOME("ลูกฟอร์จหัวนูนแข่ง", "ฟอร์จนูน", 2.4f, 25.0f, 1.50f, "กำลังอัดสูงพิเศษ เหมาะกับน้ำมัน E85/แข่ง")
+    STOCK_CAST(
+        "ลูกเดิมโรงงาน (หล่อ)",
+        "เดิมโรงงาน",
+        0.0f,
+        20.5f,
+        1.0f,
+        "ทรงเว้า/เดิมโรงงาน เน้นความทนทาน นุ่ม เงียบ ใช้งานทั่วไป"
+    ),
+    FLAT_TOP_OEM(
+        "ลูกหัวเรียบทรงเดิม",
+        "หัวเรียบ",
+        0.45f,
+        21.5f,
+        1.12f,
+        "หัวเรียบเนียนทรงเดิม เผาไหม้สะอาด เพิ่มกำลังอัดนิดๆ ขี่ลื่นและทนทาน"
+    ),
+    HI_COMP_CAST(
+        "ลูกหัวนูนหล่อ (High Comp)",
+        "หัวนูนหล่อ",
+        1.8f,
+        21.0f,
+        1.05f,
+        "เพิ่มกำลังอัดชัดเจน ตอบสนองคันเร่งไวขึ้น เหมาะกับสายสตรีท"
+    ),
+    FORGED_FLAT(
+        "ลูกฟอร์จหัวเรียบ/แบน",
+        "ฟอร์จเรียบ",
+        0.65f,
+        24.8f,
+        1.46f,
+        "ฟอร์จน้ำหนักเบา หัวเรียบ เหนียว ทนรอบสูงและความร้อนได้ดีมาก"
+    ),
+    FORGED_DOME(
+        "ลูกฟอร์จหัวนูนแข่ง",
+        "ฟอร์จนูน",
+        2.4f,
+        25.2f,
+        1.52f,
+        "กำลังอัดสูงพิเศษ เหมาะกับน้ำมัน E85 / ออกเทน 100+ และสนามแข่ง"
+    )
 }
 
 enum class RodType(
@@ -156,6 +192,16 @@ data class ModelYearVariant(
     val highlightNote: String
 )
 
+data class DrivetrainSpec(
+    val isCvt: Boolean,
+    val primaryRatio: Float,
+    val gearRatios: List<Float>,
+    val stockFrontSprocket: Int,
+    val stockRearSprocket: Int,
+    val tireCircumferenceM: Float,
+    val baseCdA: Float
+)
+
 data class EnginePlatform(
     val id: String,
     val name: String,
@@ -187,7 +233,16 @@ data class EnginePlatform(
     val pinDiameterMm: Int = 13,
     val highlightNote: String = "",
     val modelYearId: String = "",
-    val variants: List<ModelYearVariant> = emptyList()
+    val variants: List<ModelYearVariant> = emptyList(),
+    val drivetrain: DrivetrainSpec = DrivetrainSpec(
+        isCvt = false,
+        primaryRatio = 3.35f,
+        gearRatios = listOf(2.50f, 1.55f, 1.15f, 0.92f),
+        stockFrontSprocket = 14,
+        stockRearSprocket = 36,
+        tireCircumferenceM = 1.78f,
+        baseCdA = 0.44f
+    )
 ) {
     val stockDisplacementCc: Float
         get() = (Math.PI * (stockBoreMm / 20.0) * (stockBoreMm / 20.0) * (stockStrokeMm / 10.0)).toFloat()
@@ -373,6 +428,15 @@ object EnginePlatforms {
         defaultFuel = FuelType.GAS_95,
         baseFuelEconomyKmL = 62f,
         shortSummary = "2 วาล์ว แยกปี 50×55.6 และ 47×63.1",
+        drivetrain = DrivetrainSpec(
+            isCvt = false,
+            primaryRatio = 4.059f,
+            gearRatios = listOf(2.615f, 1.555f, 1.136f, 0.916f),
+            stockFrontSprocket = 14,
+            stockRearSprocket = 37,
+            tireCircumferenceM = 1.78f,
+            baseCdA = 0.43f
+        ),
         variants = listOf(
             ModelYearVariant(
                 id = "w110_2011_2018",
@@ -477,6 +541,15 @@ object EnginePlatforms {
         defaultFuel = FuelType.GAS_95,
         baseFuelEconomyKmL = 58f,
         shortSummary = "2 วาล์ว ปลาวาฬ / LED / ชักยาว 2023+",
+        drivetrain = DrivetrainSpec(
+            isCvt = false,
+            primaryRatio = 3.350f,
+            gearRatios = listOf(2.500f, 1.550f, 1.150f, 0.923f),
+            stockFrontSprocket = 14,
+            stockRearSprocket = 36,
+            tireCircumferenceM = 1.79f,
+            baseCdA = 0.44f
+        ),
         variants = listOf(
             ModelYearVariant(
                 id = "w125_2012_2017",
@@ -581,6 +654,15 @@ object EnginePlatforms {
         defaultFuel = FuelType.GAS_95,
         baseFuelEconomyKmL = 46f,
         shortSummary = "2 วาล์ว 149cc (2014–2020 · K36/K97)",
+        drivetrain = DrivetrainSpec(
+            isCvt = true,
+            primaryRatio = 1.0f,
+            gearRatios = listOf(10.6f), // Final reduction ratio for CVT
+            stockFrontSprocket = 15,
+            stockRearSprocket = 45,
+            tireCircumferenceM = 1.69f,
+            baseCdA = 0.49f
+        ),
         variants = listOf(
             ModelYearVariant(
                 id = "pcx150_2014_2017",
@@ -660,6 +742,15 @@ object EnginePlatforms {
         defaultFuel = FuelType.GAS_95,
         baseFuelEconomyKmL = 44f,
         shortSummary = "4 วาล์ว eSP+ 157cc (2021–2025 · K1Z)",
+        drivetrain = DrivetrainSpec(
+            isCvt = true,
+            primaryRatio = 1.0f,
+            gearRatios = listOf(10.1f),
+            stockFrontSprocket = 16,
+            stockRearSprocket = 44,
+            tireCircumferenceM = 1.72f,
+            baseCdA = 0.49f
+        ),
         variants = listOf(
             ModelYearVariant(
                 id = "pcx160_2021_2023",
@@ -739,6 +830,15 @@ object EnginePlatforms {
         defaultFuel = FuelType.GAS_95,
         baseFuelEconomyKmL = 42f,
         shortSummary = "4 วาล์ว VVA (B65 / BBP)",
+        drivetrain = DrivetrainSpec(
+            isCvt = true,
+            primaryRatio = 1.0f,
+            gearRatios = listOf(10.0f),
+            stockFrontSprocket = 15,
+            stockRearSprocket = 43,
+            tireCircumferenceM = 1.74f,
+            baseCdA = 0.47f
+        ),
         variants = listOf(
             ModelYearVariant(
                 id = "aerox_2017_2020",
@@ -818,6 +918,15 @@ object EnginePlatforms {
         defaultFuel = FuelType.GAS_95,
         baseFuelEconomyKmL = 39f,
         shortSummary = "DOHC 4V (KPP ลูกโต / K45 ชักยาว)",
+        drivetrain = DrivetrainSpec(
+            isCvt = false,
+            primaryRatio = 3.260f,
+            gearRatios = listOf(3.083f, 1.941f, 1.500f, 1.227f, 1.041f, 0.923f),
+            stockFrontSprocket = 15,
+            stockRearSprocket = 45,
+            tireCircumferenceM = 1.92f,
+            baseCdA = 0.39f
+        ),
         variants = listOf(
             ModelYearVariant(
                 id = "cbr150_2010_2015",
@@ -897,6 +1006,15 @@ object EnginePlatforms {
         defaultFuel = FuelType.GAS_95,
         baseFuelEconomyKmL = 29f,
         shortSummary = "4 วาล์ว eSP+ 330cc (K1B)",
+        drivetrain = DrivetrainSpec(
+            isCvt = true,
+            primaryRatio = 1.0f,
+            gearRatios = listOf(8.2f),
+            stockFrontSprocket = 16,
+            stockRearSprocket = 40,
+            tireCircumferenceM = 1.88f,
+            baseCdA = 0.51f
+        ),
         variants = listOf(
             ModelYearVariant(
                 id = "forza350_2020_2022",
