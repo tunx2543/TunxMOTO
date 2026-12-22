@@ -145,12 +145,14 @@ dependencies {
 
 
 // Bring the AI Studio-uploaded TunxMOTO artwork into Android resources at build time.
+val tunxMotoArtworkFile =
+  rootProject.file("public/assets/aistudio/file_000000007db082118f9545ae89f1aeba_7095ced9.png")
 val installTunxMotoArtwork by tasks.registering(Copy::class) {
-  from(rootProject.file("public/assets/aistudio/file_000000007db082118f9545ae89f1aeba_7095ced9.png"))
+  val artwork = tunxMotoArtworkFile
+  from(artwork)
   into(layout.projectDirectory.dir("src/main/res/drawable-nodpi"))
-  rename { "tunxmoto_cover.png" }
+  rename(".*", "tunxmoto_cover.png")
   doFirst {
-    val artwork = rootProject.file("public/assets/aistudio/file_000000007db082118f9545ae89f1aeba_7095ced9.png")
     check(artwork.exists() && artwork.length() > 1024L) {
       "TunxMOTO artwork is missing or too small: ${artwork.absolutePath}"
     }

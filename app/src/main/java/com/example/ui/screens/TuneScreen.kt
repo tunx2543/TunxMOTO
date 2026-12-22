@@ -679,9 +679,7 @@ fun TuneScreen(
                     EngineCutawayCanvas(
                         simulation = sim,
                         previewRpm = (cfg.rpmLimiter * 0.65f).roundToInt(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(264.dp)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }

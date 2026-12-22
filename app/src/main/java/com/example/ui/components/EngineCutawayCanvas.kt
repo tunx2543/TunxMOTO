@@ -1,15 +1,11 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +18,30 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RotateRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,8 +49,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,50 +58,76 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.SimulationResult
+import com.example.ui.theme.ChassisOutline
+import com.example.ui.theme.ChassisSurfaceHigh
 import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.RacingOrange
+import com.example.ui.theme.RacingOrangeContainer
 import com.example.ui.theme.StatusCritical
 import com.example.ui.theme.StatusSafe
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.TelemetryCyan
 import com.example.ui.theme.TextMuted
-import kotlin.math.PI
-import kotlin.math.sin
+import com.example.ui.theme.TextSecondary
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private data class SimSpeedPreset(
+    val label: String,
+    val multiplier: Float,
+    val tag: String
+)
+
+private val SPEED_PRESETS = listOf(
+    SimSpeedPreset("0.15x", 0.15f, "cutaway_speed_015"),
+    SimSpeedPreset("0.5x", 0.50f, "cutaway_speed_050"),
+    SimSpeedPreset("1x", 1.00f, "cutaway_speed_100"),
+    SimSpeedPreset("2x", 2.00f, "cutaway_speed_200")
+)
 
 /**
- * Photorealistic 3D CAD cutaway engine viewer with RPM-synced dual-layer lighting crossfade
- * between cool intake/compression and blazing ignition/power stroke.
+ * Interactive physically simulated 4-stroke engine cutaway viewer with real slider-crank piston
+ * motion, rotating counterweighted crankshaft, articulated I-beam connecting rod, synced camshafts,
+ * compressing coil valve springs, spark ignition arc, combustion pressure & gas fluid dynamics,
+ * slow-motion speed selector, and manual 0°–720° crank-angle scrubbing.
  */
 @Composable
 fun EngineCutawayCanvas(
     simulation: SimulationResult,
     previewRpm: Int = 4200,
     isRunning: Boolean = true,
-    modifier: Modifier = Modifier
-        .fillMaxWidth()
-        .height(258.dp)
+    modifier: Modifier = Modifier.fillMaxWidth()
 ) {
     val contentDesc = stringResource(R.string.cd_live_cutaway)
 
-    val durationMs = when {
-        !isRunning -> 4800
-        previewRpm >= 11500 -> 620
-        previewRpm >= 9500 -> 820
-        previewRpm >= 7500 -> 1080
-        previewRpm >= 5000 -> 1440
-        else -> 2000
+    var userPlaying by remember { mutableStateOf(true) }
+    var speedMultiplier by remember { mutableFloatStateOf(0.50f) }
+    var cycleDeg by remember { mutableFloatStateOf(30f) }
+    val activeRunning = isRunning && userPlaying
+
+    // Frame-rate independent smooth crank accumulator — zero visual jump when RPM or parts change!
+    LaunchedEffect(activeRunning, previewRpm, speedMultiplier) {
+        if (!activeRunning) return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    val degPerSec = EngineKinematics.visualDegreesPerSecond(previewRpm, speedMultiplier)
+                    cycleDeg = (cycleDeg + degPerSec * dtSec) % 720f
+                }
+                lastNanos = frameNanos
+            }
+        }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "engine_cutaway_cycle")
-    val cycleDeg by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 720f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMs, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "crank_cycle_deg"
+    val snap = EngineKinematics.computeSnapshot(
+        simulation = simulation,
+        cycleDegRaw = cycleDeg,
+        rpm = previewRpm,
+        slowMoScale = speedMultiplier,
+        isRunning = activeRunning
     )
 
     val config = simulation.config
@@ -101,177 +139,78 @@ fun EngineCutawayCanvas(
     val hasBoreCrit = config.boreMm > platform.maxBoreMm
     val hasSpeedCrit = simulation.meanPistonSpeedMs > config.pistonType.maxSafeSpeedMs + 2.0f
     val hasPtvWarn = simulation.pistonToValveClearanceMm < 1.2f
+    val phaseColor = if (snap.phase == StrokePhase.POWER && hasSpeedCrit) StatusCritical else snap.phase.baseColor
 
-    // 4-stroke cycle phases: 0=Intake, 1=Compression, 2=Power/Ignition, 3=Exhaust
-    val strokePhase = when {
-        cycleDeg < 180f -> 0
-        cycleDeg < 360f -> 1
-        cycleDeg < 540f -> 2
-        else -> 3
-    }
-    val phaseFraction = (cycleDeg % 180f) / 180f
-
-    // Crossfade weight to blazing power/spark cutaway image
-    val powerLayerAlpha = when (strokePhase) {
-        0 -> 0.0f
-        1 -> if (cycleDeg > 325f) ((cycleDeg - 325f) / 35f).coerceIn(0f, 1f) else 0.04f
-        2 -> (1.0f - (phaseFraction * 0.42f)).coerceIn(0.45f, 1.0f)
-        else -> (0.58f * (1f - phaseFraction)).coerceIn(0f, 0.58f)
-    }
-
-    // Subtle mechanical firing recoil scaled to RPM for authentic engine feel
-    val vibrationPx = if (isRunning) {
-        val powerKick = if (strokePhase == 2) sin(phaseFraction * PI).toFloat() * 3.8f else 0f
-        val crankPulse = sin((cycleDeg * PI / 180.0)).toFloat() * 1.4f
-        powerKick + crankPulse
-    } else 0f
-
-    val phaseColor = when (strokePhase) {
-        0 -> TelemetryCyan
-        1 -> Color(0xFF93C5FD)
-        2 -> if (hasSpeedCrit) StatusCritical else RacingOrange
-        else -> Color(0xFFF59E0B)
-    }
-    val phaseTitle = when (strokePhase) {
-        0 -> "ดูด · INTAKE"
-        1 -> "อัด · COMP"
-        2 -> "ระเบิด · POWER"
-        else -> "คาย · EXHAUST"
-    }
-
-    val shape = RoundedCornerShape(16.dp)
-    Box(
+    val outerShape = RoundedCornerShape(16.dp)
+    Column(
         modifier = modifier
-            .clip(shape)
-            .background(Color(0xFF0E121A))
+            .clip(outerShape)
+            .background(Color(0xFF0C1017))
             .border(
                 width = 1.dp,
                 brush = Brush.linearGradient(
                     colors = listOf(
-                        phaseColor.copy(alpha = 0.55f),
-                        Color(0xFF283244).copy(alpha = 0.65f),
-                        if (hasBoreCrit || hasSpeedCrit) StatusCritical.copy(alpha = 0.65f) else Color(0xFF1F2736)
+                        phaseColor.copy(alpha = 0.58f),
+                        Color(0xFF283244).copy(alpha = 0.68f),
+                        if (hasBoreCrit || hasSpeedCrit || snap.isValveFloating) StatusCritical.copy(alpha = 0.7f)
+                        else Color(0xFF1F2736)
                     )
                 ),
-                shape = shape
+                shape = outerShape
             )
-            .semantics {
-                this.contentDescription = contentDesc
-            }
+            .semantics { this.contentDescription = contentDesc }
     ) {
-        // Dual pixel-aligned photorealistic 3D CAD cutaway layers
+        // Upper live animated mechanical cross-section viewport
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    translationY = vibrationPx
-                    scaleX = 1.02f
-                    scaleY = 1.02f
-                }
+                .fillMaxWidth()
+                .height(304.dp)
+                .background(Color(0xFF0E121A))
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_piston_cutaway_cool_1797917708394),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.CenterStart,
-                modifier = Modifier.fillMaxSize()
-            )
-            Image(
-                painter = painterResource(id = R.drawable.img_piston_cutaway_power_1797917729748),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = Alignment.CenterStart,
+            // Live procedural 4-stroke engine animation (with subtle firing recoil!)
+            Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = powerLayerAlpha }
-            )
-        }
-
-        // Seamless ambient dark vignette fading the right side cleanly into the HUD panel
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        0.0f to Color.Transparent,
-                        0.48f to Color(0xFF0E121A).copy(alpha = 0.14f),
-                        0.68f to Color(0xFF0E121A).copy(alpha = 0.78f),
-                        1.0f to Color(0xFF0E121A).copy(alpha = 0.96f)
-                    )
-                )
-        )
-
-        // Subtle top-left cooling & bore badge
-        Surface(
-            color = Color(0xFF0E121A).copy(alpha = 0.76f),
-            shape = RoundedCornerShape(8.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    .graphicsLayer {
+                        translationY = snap.firingRecoilPx
+                    }
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (platform.isLiquidCooled) TelemetryCyan else Color(0xFFF59E0B))
-                )
-                Text(
-                    text = if (platform.isLiquidCooled) "หม้อน้ำ" else "ระบายอากาศ",
-                    fontFamily = MonoFontFamily,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
+                // Leave clean space on the right for the glassmorphic telemetry HUD column
+                val hudReservedPx = 132.dp.toPx()
+                val engineViewportW = (size.width - hudReservedPx).coerceAtLeast(size.width * 0.56f)
+                drawRealisticEngineCutaway(
+                    simulation = simulation,
+                    snap = snap,
+                    viewportWidth = engineViewportW
                 )
             }
-        }
 
-        // Subtle bottom-left alert pill if critical clearance/stress risk exists
-        if (hasBoreCrit || hasSpeedCrit || hasPtvWarn) {
-            val alertText = when {
-                hasBoreCrit -> "ลูกสูบเกินแคร้ง!"
-                hasSpeedCrit -> "ความเร็วลูกสูงอันตราย!"
-                else -> "ระวังวาล์วชนหัวลูก"
-            }
-            Surface(
-                color = StatusCritical.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(8.dp),
+            // Soft right vignette separating cutaway from HUD telemetry text
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-            ) {
-                Text(
-                    text = alertText,
-                    fontFamily = MonoFontFamily,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-        }
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0.0f to Color.Transparent,
+                            0.55f to Color(0xFF0E121A).copy(alpha = 0.08f),
+                            0.67f to Color(0xFF0E121A).copy(alpha = 0.78f),
+                            1.0f to Color(0xFF0E121A).copy(alpha = 0.96f)
+                        )
+                    )
+            )
 
-        // Right-side clean glassmorphic telemetry HUD column
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .width(142.dp)
-                .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Active 4-stroke phase badge + live cycle progress bar
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            // Top-left cooling badge + spark timing badge
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Surface(
-                    color = phaseColor.copy(alpha = 0.16f),
+                    color = Color(0xFF0E121A).copy(alpha = 0.80f),
                     shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, phaseColor.copy(alpha = 0.65f)),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -280,68 +219,375 @@ fun EngineCutawayCanvas(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.dp)
+                                .size(7.dp)
                                 .clip(CircleShape)
-                                .background(phaseColor)
+                                .background(if (platform.isLiquidCooled) TelemetryCyan else Color(0xFFF59E0B))
                         )
                         Text(
-                            text = phaseTitle,
+                            text = if (platform.isLiquidCooled) "หม้อน้ำ" else "ระบายอากาศ",
                             fontFamily = MonoFontFamily,
-                            fontSize = 9.5.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            color = phaseColor,
-                            maxLines = 1
+                            color = Color.White
                         )
                     }
                 }
-                LinearProgressIndicator(
-                    progress = { (cycleDeg / 720f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(CircleShape),
-                    color = phaseColor,
-                    trackColor = Color.White.copy(alpha = 0.10f),
-                    strokeCap = StrokeCap.Round
-                )
-                Text(
-                    text = "หัวลูก: ${config.pistonType.shortLabel}",
-                    fontFamily = MonoFontFamily,
-                    fontSize = 9.5.sp,
-                    color = Color(0xFFCBD5E1),
-                    maxLines = 1
-                )
+
+                if (snap.isSparkFiring) {
+                    Surface(
+                        color = Color(0xFF0369A1).copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, Color(0xFF7DD3FC))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = Color(0xFFFEF08A),
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "SPARK ${snap.sparkAdvanceDeg.roundToInt()}°",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
             }
 
-            // Key Live Mechanical Readouts
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                HudMetricRow(
-                    label = "BORE × STROKE",
-                    value = "${String.format("%.1f", boreMm)} × ${String.format("%.1f", strokeMm)}",
-                    valueColor = if (hasBoreCrit) StatusCritical else Color.White
-                )
-                HudMetricRow(
-                    label = "ปลอกสูบ · ROD RATIO",
-                    value = "${String.format("%.1f", sleeveWallMm)}mm · ${String.format("%.2f", simulation.rodToStrokeRatio)}",
-                    valueColor = when {
-                        sleeveWallMm < 2.0f -> StatusCritical
-                        simulation.rodToStrokeRatio < 1.54f -> StatusWarning
-                        else -> StatusSafe
+            // Bottom-left warning pill when critical stress/PTV/valve float occurs
+            if (hasBoreCrit || hasSpeedCrit || hasPtvWarn || snap.isValveFloating) {
+                val alertText = when {
+                    hasBoreCrit -> "ลูกสูบเกินแคร้ง!"
+                    snap.isValveFloating -> "วาล์วลอย (VALVE FLOAT)!"
+                    hasSpeedCrit -> "ความเร็วลูกสูงอันตราย!"
+                    else -> "ระวังวาล์วชนหัวลูก"
+                }
+                Surface(
+                    color = StatusCritical.copy(alpha = 0.90f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = alertText,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            } else {
+                // Bottom-left live IN/EX valve lift mini pill
+                Surface(
+                    color = Color(0xFF0E121A).copy(alpha = 0.78f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "IN ${String.format("%.1f", snap.intakeValveLiftMm)}",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (snap.intakeValveLiftNorm > 0.05f) TelemetryCyan else TextMuted
+                        )
+                        Text(
+                            text = "EX ${String.format("%.1f", snap.exhaustValveLiftMm)}",
+                            fontFamily = MonoFontFamily,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (snap.exhaustValveLiftNorm > 0.05f) RacingOrange else TextMuted
+                        )
                     }
-                )
-                HudMetricRow(
-                    label = "PISTON SPEED",
-                    value = "${String.format("%.1f", simulation.meanPistonSpeedMs)} m/s",
-                    valueColor = when {
-                        hasSpeedCrit -> StatusCritical
-                        simulation.meanPistonSpeedMs > config.pistonType.maxSafeSpeedMs - 0.8f -> StatusWarning
-                        else -> TelemetryCyan
+                }
+            }
+
+            // Right-side clean glassmorphic telemetry HUD column
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(138.dp)
+                    .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Active 4-stroke badge + 4-segment cycle indicator
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Surface(
+                        color = phaseColor.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, phaseColor.copy(alpha = 0.72f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(phaseColor)
+                            )
+                            Text(
+                                text = "${snap.phase.thaiLabel} · ${snap.phase.engLabel}",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = phaseColor,
+                                maxLines = 1
+                            )
+                        }
                     }
+
+                    // 4-Stroke phase blocks lighting up sequentially over 720°
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        StrokePhase.entries.forEach { st ->
+                            val isActive = snap.phase == st
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(16.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(
+                                        if (isActive) st.baseColor.copy(alpha = 0.28f)
+                                        else Color.White.copy(alpha = 0.05f)
+                                    )
+                                    .border(
+                                        width = 0.8.dp,
+                                        color = if (isActive) st.baseColor else Color.Transparent,
+                                        shape = RoundedCornerShape(4.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = st.shortCode,
+                                    fontFamily = MonoFontFamily,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isActive) st.baseColor else TextMuted
+                                )
+                            }
+                        }
+                    }
+
+                    // Live Cylinder Pressure Bar
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "PRESSURE",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 8.sp,
+                                color = TextMuted
+                            )
+                            Text(
+                                text = "${String.format("%.1f", snap.cylinderPressureBar)} bar",
+                                fontFamily = MonoFontFamily,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (snap.cylinderPressureBar > 50f) RacingOrange else TelemetryCyan
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { (snap.cylinderPressureBar / 85f).coerceIn(0.02f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(CircleShape),
+                            color = when {
+                                snap.cylinderPressureBar > 55f -> RacingOrange
+                                snap.cylinderPressureBar > 22f -> Color(0xFFFDE047)
+                                else -> TelemetryCyan
+                            },
+                            trackColor = Color.White.copy(alpha = 0.10f),
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                // Live Mechanical & Kinematic Readouts
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HudMetricRow(
+                        label = "CRANK · PISTON VEL",
+                        value = "${snap.cycleDeg.roundToInt()}° · ${String.format("%.1f", abs(snap.pistonVelocityMs))} m/s",
+                        valueColor = Color.White
+                    )
+                    HudMetricRow(
+                        label = "BORE × STROKE",
+                        value = "${String.format("%.1f", boreMm)} × ${String.format("%.1f", strokeMm)}",
+                        valueColor = if (hasBoreCrit) StatusCritical else TelemetryCyan
+                    )
+                    HudMetricRow(
+                        label = "ปลอกสูบ · ROD RATIO",
+                        value = "${String.format("%.1f", sleeveWallMm)}mm · ${String.format("%.2f", simulation.rodToStrokeRatio)}",
+                        valueColor = when {
+                            sleeveWallMm < 2.0f -> StatusCritical
+                            simulation.rodToStrokeRatio < 1.54f -> StatusWarning
+                            else -> StatusSafe
+                        }
+                    )
+                    HudMetricRow(
+                        label = "กำลังอัด (CR) · MAX V",
+                        value = "${String.format("%.1f", simulation.staticCompressionRatio)}:1 · ${String.format("%.1f", simulation.meanPistonSpeedMs)} m/s",
+                        valueColor = if (hasSpeedCrit) StatusCritical else RacingOrange
+                    )
+                }
+            }
+        }
+
+        // Subtle divider before interactive playback & scrub controls
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(ChassisOutline.copy(alpha = 0.65f))
+        )
+
+        // Compact Interactive Controls Strip (Play/Pause + Speed Presets + Manual Crank Scrub)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF111620))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Play / Pause Button (48.dp touch target)
+                IconButton(
+                    onClick = { userPlaying = !userPlaying },
+                    modifier = Modifier.testTag("cutaway_play_pause_button")
+                ) {
+                    Icon(
+                        imageVector = if (activeRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (activeRunning) "หยุดภาพชั่วคราว" else "เล่นการจำลอง",
+                        tint = if (activeRunning) RacingOrange else TelemetryCyan,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // Speed presets (scrollable on narrow screens, >= 48.dp touch target)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SPEED_PRESETS.forEach { preset ->
+                        val selected = abs(speedMultiplier - preset.multiplier) < 0.01f
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (selected) RacingOrangeContainer else ChassisSurfaceHigh
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) RacingOrange else ChassisOutline.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    speedMultiplier = preset.multiplier
+                                    if (!userPlaying) userPlaying = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag(preset.tag),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = preset.label,
+                                fontFamily = MonoFontFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) RacingOrange else TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                // Quick Jump to Ignition (360° TDC) when paused or studying
+                IconButton(
+                    onClick = {
+                        userPlaying = false
+                        cycleDeg = 352f
+                    },
+                    modifier = Modifier.testTag("cutaway_jump_spark_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RotateRight,
+                        contentDescription = "หมุนไปจังหวะจุดระเบิด BTDC",
+                        tint = TelemetryCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            // Manual Crank Angle Scrub Slider (0°–720°)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "0°",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 9.sp,
+                    color = TextMuted
                 )
-                HudMetricRow(
-                    label = "กำลังอัด (CR)",
-                    value = "${String.format("%.1f", simulation.staticCompressionRatio)}:1",
-                    valueColor = RacingOrange
+                Slider(
+                    value = cycleDeg,
+                    onValueChange = { deg ->
+                        userPlaying = false
+                        cycleDeg = deg
+                    },
+                    valueRange = 0f..720f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = phaseColor,
+                        activeTrackColor = phaseColor,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.14f)
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("cutaway_crank_slider")
+                )
+                Text(
+                    text = "${cycleDeg.roundToInt()}°",
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = phaseColor,
+                    modifier = Modifier.width(34.dp)
                 )
             }
         }
@@ -358,16 +604,16 @@ private fun HudMetricRow(
         Text(
             text = label,
             fontFamily = MonoFontFamily,
-            fontSize = 8.5.sp,
+            fontSize = 8.sp,
             fontWeight = FontWeight.Medium,
             color = TextMuted,
-            letterSpacing = 0.4.sp,
+            letterSpacing = 0.3.sp,
             maxLines = 1
         )
         Text(
             text = value,
             fontFamily = DisplayFontFamily,
-            fontSize = 13.5.sp,
+            fontSize = 12.5.sp,
             fontWeight = FontWeight.Bold,
             color = valueColor,
             maxLines = 1

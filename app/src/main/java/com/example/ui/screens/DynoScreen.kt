@@ -429,9 +429,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.dynoModeItems(
                     simulation = sim,
                     previewRpm = displayRpm,
                     isRunning = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(248.dp)
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
