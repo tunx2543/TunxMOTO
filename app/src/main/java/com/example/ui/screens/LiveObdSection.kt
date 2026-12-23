@@ -96,6 +96,9 @@ fun LiveObdSection(
     onOpenReplayCsv: () -> Unit,
     onSeekReplay: (Int) -> Unit,
     onToggleReplayPlay: () -> Unit,
+    onStartTpsSweep: () -> Unit,
+    onStopTpsSweep: () -> Unit,
+    onResetTpsSweep: () -> Unit,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -438,6 +441,14 @@ fun LiveObdSection(
                 )
             }
         }
+
+        // 2.5 Sensor Health Check & Live TPS Sweep Diagnostic
+        SensorHealthCard(
+            session = session,
+            onStartTpsSweep = onStartTpsSweep,
+            onStopTpsSweep = onStopTpsSweep,
+            onResetTpsSweep = onResetTpsSweep
+        )
 
         // 3. DTC Reader & Clearer
         Surface(

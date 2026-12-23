@@ -106,5 +106,6 @@ data class DiagnosticSessionState(
         title = "รอตรวจสภาพรถจริง",
         detail = "เมื่อเชื่อมต่อแล้ว ระบบจะเฝ้าระวังแรงดันแบต (≥ 12.4V) และความร้อนเครื่อง (< 105°C) อัตโนมัติ",
         blockWriteActions = false
-    )
+    ),
+    val tpsSweep: TpsSweepState = TpsSweepState()
 )

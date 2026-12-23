@@ -589,6 +589,7 @@ class MotoTuneViewModel(
                     isRecordingLog = false,
                     telemetry = LiveTelemetry(),
                     safetyGate = com.example.hardware.DataloggerEngine.evaluateSafetyGate(LiveTelemetry(), isConnected = false),
+                    tpsSweep = com.example.hardware.TpsSweepState(),
                     statusMessage = "ตัดการเชื่อมต่อแล้ว"
                 )
             )
@@ -600,7 +601,17 @@ class MotoTuneViewModel(
         if (_uiState.value.liveDiagnostic.isPolling) {
             obdPollJob?.cancel()
             obdPollJob = null
-            _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = false)) }
+            _uiState.update { s ->
+                val nextSweep = if (s.liveDiagnostic.tpsSweep.isRecording) {
+                    com.example.hardware.SensorHealthEngine.finalizeTpsSweep(s.liveDiagnostic.tpsSweep)
+                } else s.liveDiagnostic.tpsSweep
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        isPolling = false,
+                        tpsSweep = nextSweep
+                    )
+                )
+            }
             return
         }
         if (!client.isConnected()) {
@@ -613,58 +624,113 @@ class MotoTuneViewModel(
                 "010C", "0111", "0105", "010F", "010B", "010D", "010E",
                 "0142", "0114", "0106", "0107", "0144", "015E"
             )
+            var pidIndex = 0
             while (isActive && client.isConnected()) {
-                for (pid in pids) {
-                    if (!isActive) break
-                    val raw = client.queryMode01(pid)
-                    if (raw.isNotBlank()) {
-                        _uiState.update { s ->
-                            val stoichAfr = s.config.fuelType.stoichAfr
-                            val parsedTel = ObdProtocols.applyMode01Response(
-                                current = s.liveDiagnostic.telemetry,
-                                raw = raw,
-                                stoichAfr = stoichAfr
-                            )
-                            val nextTel = com.example.hardware.DataloggerEngine.enrichFuelMetrics(
-                                telemetry = parsedTel,
-                                displacementCc = s.simulation.displacementCc,
-                                stoichAfr = stoichAfr
-                            )
-                            val nextGate = com.example.hardware.DataloggerEngine.evaluateSafetyGate(nextTel, isConnected = true)
-                            val nextFrames = if (s.liveDiagnostic.isRecordingLog && nextTel.hasAnyData) {
-                                val elapsed = ((System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)) / 1000f
-                                val frame = com.example.hardware.DataLogFrame(
-                                    elapsedSec = elapsed,
-                                    rpm = nextTel.rpm,
-                                    tpsPct = nextTel.tpsPct,
-                                    ectC = nextTel.ectC,
-                                    iatC = nextTel.iatC,
-                                    mapKpa = nextTel.mapKpa,
-                                    speedKmh = nextTel.speedKmh,
-                                    timingDeg = nextTel.timingAdvanceDeg,
-                                    batteryVolts = nextTel.batteryVolts,
-                                    o2Volts = nextTel.o2Volts,
-                                    stftPct = nextTel.stftPct,
-                                    ltftPct = nextTel.ltftPct,
-                                    afr = nextTel.commandedAfr,
-                                    fuelRateLh = nextTel.fuelRateLh ?: nextTel.estimatedFuelRateLh,
-                                    kmPerL = nextTel.estimatedKmPerL
-                                )
-                                (s.liveDiagnostic.recordedFrames + frame).takeLast(1200)
-                            } else s.liveDiagnostic.recordedFrames
-                            s.copy(
-                                liveDiagnostic = s.liveDiagnostic.copy(
-                                    telemetry = nextTel,
-                                    safetyGate = nextGate,
-                                    recordedFrames = nextFrames
-                                )
-                            )
-                        }
-                    }
-                    delay(120L)
+                val fastTpsMode = _uiState.value.liveDiagnostic.tpsSweep.isRecording
+                val pid = if (fastTpsMode) {
+                    "0111"
+                } else {
+                    val p = pids[pidIndex % pids.size]
+                    pidIndex++
+                    p
                 }
+                val raw = client.queryMode01(pid)
+                if (raw.isNotBlank()) {
+                    _uiState.update { s ->
+                        val stoichAfr = s.config.fuelType.stoichAfr
+                        val parsedTel = ObdProtocols.applyMode01Response(
+                            current = s.liveDiagnostic.telemetry,
+                            raw = raw,
+                            stoichAfr = stoichAfr
+                        )
+                        val nextTel = com.example.hardware.DataloggerEngine.enrichFuelMetrics(
+                            telemetry = parsedTel,
+                            displacementCc = s.simulation.displacementCc,
+                            stoichAfr = stoichAfr
+                        )
+                        val nextGate = com.example.hardware.DataloggerEngine.evaluateSafetyGate(nextTel, isConnected = true)
+                        val nextSweep = if (pid == "0111" && s.liveDiagnostic.tpsSweep.isRecording && nextTel.tpsPct != null) {
+                            com.example.hardware.SensorHealthEngine.recordTpsSample(
+                                current = s.liveDiagnostic.tpsSweep,
+                                rawPct = nextTel.tpsPct
+                            )
+                        } else {
+                            s.liveDiagnostic.tpsSweep
+                        }
+                        val nextFrames = if (s.liveDiagnostic.isRecordingLog && nextTel.hasAnyData) {
+                            val elapsed = ((System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)) / 1000f
+                            val frame = com.example.hardware.DataLogFrame(
+                                elapsedSec = elapsed,
+                                rpm = nextTel.rpm,
+                                tpsPct = nextTel.tpsPct,
+                                ectC = nextTel.ectC,
+                                iatC = nextTel.iatC,
+                                mapKpa = nextTel.mapKpa,
+                                speedKmh = nextTel.speedKmh,
+                                timingDeg = nextTel.timingAdvanceDeg,
+                                batteryVolts = nextTel.batteryVolts,
+                                o2Volts = nextTel.o2Volts,
+                                stftPct = nextTel.stftPct,
+                                ltftPct = nextTel.ltftPct,
+                                afr = nextTel.commandedAfr,
+                                fuelRateLh = nextTel.fuelRateLh ?: nextTel.estimatedFuelRateLh,
+                                kmPerL = nextTel.estimatedKmPerL
+                            )
+                            (s.liveDiagnostic.recordedFrames + frame).takeLast(1200)
+                        } else s.liveDiagnostic.recordedFrames
+                        s.copy(
+                            liveDiagnostic = s.liveDiagnostic.copy(
+                                telemetry = nextTel,
+                                safetyGate = nextGate,
+                                tpsSweep = nextSweep,
+                                recordedFrames = nextFrames
+                            )
+                        )
+                    }
+                }
+                delay(if (fastTpsMode) 75L else 120L)
             }
             _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = false)) }
+        }
+    }
+
+    fun startTpsSweep() {
+        val client = diagnosticClient
+        if (client == null || !client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนเริ่มเทส TPS")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                liveDiagnostic = it.liveDiagnostic.copy(
+                    tpsSweep = com.example.hardware.TpsSweepState(
+                        isRecording = true,
+                        verdict = com.example.hardware.TpsVerdict.RECORDING,
+                        detailTh = "กำลังอ่าน TPS แบบไวพิเศษ — ค่อย ๆ บิดคันเร่ง 0→100% แล้วปล่อยกลับช้า ๆ"
+                    )
+                )
+            )
+        }
+        if (!_uiState.value.liveDiagnostic.isPolling) {
+            toggleObdPolling()
+        }
+        emitMessage("เริ่มเทสกวาด TPS แล้ว ค่อย ๆ บิดคันเร่ง 0→100% แล้วกดหยุดเพื่อดูผล")
+    }
+
+    fun stopTpsSweep() {
+        val current = _uiState.value.liveDiagnostic.tpsSweep
+        val result = com.example.hardware.SensorHealthEngine.finalizeTpsSweep(current)
+        _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(tpsSweep = result)) }
+        emitMessage("สรุปผลเทส TPS: ${result.verdict.titleTh}")
+    }
+
+    fun resetTpsSweep() {
+        _uiState.update {
+            it.copy(
+                liveDiagnostic = it.liveDiagnostic.copy(
+                    tpsSweep = com.example.hardware.TpsSweepState()
+                )
+            )
         }
     }
 

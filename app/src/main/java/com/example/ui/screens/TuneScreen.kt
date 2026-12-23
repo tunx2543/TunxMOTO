@@ -148,6 +148,9 @@ fun TuneScreen(
     onLoadReplayCsv: (String, String) -> Unit,
     onSeekReplayIndex: (Int) -> Unit,
     onToggleReplayPlayback: () -> Unit,
+    onStartTpsSweep: () -> Unit,
+    onStopTpsSweep: () -> Unit,
+    onResetTpsSweep: () -> Unit,
     onNotify: (String) -> Unit,
     onGoToParts: () -> Unit,
     onGoToDyno: () -> Unit,
@@ -485,6 +488,9 @@ fun TuneScreen(
                     },
                     onSeekReplay = onSeekReplayIndex,
                     onToggleReplayPlay = onToggleReplayPlayback,
+                    onStartTpsSweep = onStartTpsSweep,
+                    onStopTpsSweep = onStopTpsSweep,
+                    onResetTpsSweep = onResetTpsSweep,
                     onNotify = onNotify
                 )
             }
