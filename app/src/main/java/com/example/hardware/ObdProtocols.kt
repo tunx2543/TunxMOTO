@@ -143,15 +143,102 @@ object ObdProtocols {
         causeHintTh = "ตรวจสอบปลั๊กเซ็นเซอร์ สายไฟ และคู่มือซ่อมเฉพาะรุ่น"
     )
 
+    /** Parses an OBD-II Mode 02 Freeze Frame response string onto an existing snapshot. */
+    fun applyMode02Response(current: FreezeFrameSnapshot, raw: String): FreezeFrameSnapshot {
+        val bytes = parseHexResponse(raw)
+        if (bytes.size < 4 || bytes[0] != 0x42) return current
+        val pid = bytes[1]
+        // Frame byte is bytes[2] (usually 0x00), data starts at bytes[3]
+        return when (pid) {
+            0x0C -> if (bytes.size >= 5) {
+                current.copy(rpm = ((bytes[3] * 256) + bytes[4]) / 4)
+            } else current
+            0x11 -> current.copy(tpsPct = (bytes[3] * 100f) / 255f)
+            0x05 -> current.copy(ectC = bytes[3] - 40f)
+            0x0B -> current.copy(mapKpa = bytes[3])
+            0x06 -> current.copy(stftPct = ((bytes[3] - 128) * 100f) / 128f)
+            0x0D -> current.copy(speedKmh = bytes[3])
+            else -> current
+        }
+    }
+
+    /** Formats a shareable Thai diagnostic summary suitable for LINE / mechanic hand-off. */
+    fun buildDiagnosticReportText(
+        bikeName: String,
+        yearLabel: String,
+        session: DiagnosticSessionState
+    ): String = buildString {
+        val t = session.telemetry
+        appendLine("=== รายงานตรวจเช็ครถ MotoTune ===")
+        appendLine("รุ่นรถ: $bikeName ($yearLabel)")
+        appendLine("การเชื่อมต่อ: ${session.connectedDeviceName ?: "ไม่ได้เชื่อมต่อ OBD2"}")
+        appendLine()
+        appendLine("[ค่าเซ็นเซอร์ล่าสุด]")
+        appendLine("• RPM: ${t.rpm?.toString() ?: "—"} | ความเร็ว: ${t.speedKmh?.toString() ?: "—"} km/h")
+        appendLine("• TPS: ${t.tpsPct?.let { String.format("%.1f%%", it) } ?: "—"} | MAP: ${t.mapKpa?.let { "$it kPa" } ?: "—"}")
+        appendLine("• ECT: ${t.ectC?.let { String.format("%.0f°C", it) } ?: "—"} | IAT: ${t.iatC?.let { String.format("%.0f°C", it) } ?: "—"}")
+        appendLine("• แบต: ${t.batteryVolts?.let { String.format("%.2fV", it) } ?: "—"} | O2: ${t.o2Volts?.let { String.format("%.2fV", it) } ?: "—"}")
+        appendLine("• STFT/LTFT: ${t.stftPct?.let { String.format("%+.1f%%", it) } ?: "—"} / ${t.ltftPct?.let { String.format("%+.1f%%", it) } ?: "—"}")
+        appendLine("• AFR: ${t.commandedAfr?.let { String.format("%.1f", it) } ?: "—"} | ประหยัดสด: ${t.estimatedKmPerL?.let { String.format("%.1f km/L", it) } ?: "—"}")
+        appendLine()
+        appendLine("[ผลเทสแบต/ชาร์จ & ความร้อน]")
+        appendLine("• แบต/ชาร์จ: ${session.batteryTest.verdict.titleTh} (${session.batteryTest.detailTh})")
+        appendLine("• ระบบระบายความร้อน: ${session.coolingTracker.statusTh}")
+        if (session.tpsSweep.verdict != TpsVerdict.IDLE) {
+            appendLine("• เทส TPS Sweep: ${session.tpsSweep.verdict.titleTh} (${session.tpsSweep.detailTh})")
+        }
+        appendLine()
+        if (session.freezeFrame.hasAnyData) {
+            val ff = session.freezeFrame
+            appendLine("[Freeze Frame Mode 02 (จังหวะไฟโชว์)]")
+            appendLine("• RPM: ${ff.rpm ?: "—"} | TPS: ${ff.tpsPct?.let { String.format("%.1f%%", it) } ?: "—"} | ECT: ${ff.ectC?.let { String.format("%.0f°C", it) } ?: "—"} | MAP: ${ff.mapKpa ?: "—"} kPa | STFT: ${ff.stftPct?.let { String.format("%+.1f%%", it) } ?: "—"} | Speed: ${ff.speedKmh ?: "—"} km/h")
+            appendLine()
+        }
+        appendLine("[โค้ดผิดปกติ DTC (${session.dtcCodes.size})]")
+        if (session.dtcCodes.isEmpty()) {
+            appendLine("• ไม่พบโค้ดผิดปกติ")
+        } else {
+            session.dtcCodes.forEach { dtc ->
+                appendLine("• ${dtc.code}${dtc.milBlink?.let { " ($it)" } ?: ""} — ${dtc.titleTh}")
+                appendLine("  แนวทางเช็ค: ${dtc.causeHintTh}")
+            }
+        }
+    }
+
     val DTC_DICTIONARY: Map<String, DtcCode> = mapOf(
         "P0105" to DtcCode("P0105", "MIL 1", "เซ็นเซอร์แรงดันไอดี MAP ผิดปกติ", "เช็คสายไฟปลั๊กเรือนลิ้นเร่ง/ตัว MAP และรั่วอากาศท่อไอดี"),
+        "P0106" to DtcCode("P0106", "MIL 1", "ช่วงสัญญาณ MAP ไม่สมเหตุสมผล", "เช็คท่อร่วมไอดีรั่ว ไส้กรองอากาศตัน หรือตัว MAP เสื่อม"),
+        "P0107" to DtcCode("P0107", "MIL 1", "แรงดันสัญญาณ MAP ต่ำเกิน", "เช็คสายไฟ MAP ขาด/ช็อตลงกราวด์ หรือไฟเลี้ยง 5V หาย"),
+        "P0108" to DtcCode("P0108", "MIL 1", "แรงดันสัญญาณ MAP สูงเกิน", "เช็คกราวด์ MAP หลุดหรือปลั๊กหลวม"),
         "P0110" to DtcCode("P0110", "MIL 9", "เซ็นเซอร์อุณหภูมิอากาศไอดี IAT", "เช็คปลั๊ก IAT ในกรองอากาศหรือเรือนลิ้นเร่ง"),
+        "P0112" to DtcCode("P0112", "MIL 9", "สัญญาณ IAT ต่ำเกิน (ลัดวงจร)", "เช็คสายไฟ IAT ช็อตลงกราวด์หรือเซ็นเซอร์เสีย"),
+        "P0113" to DtcCode("P0113", "MIL 9", "สัญญาณ IAT สูงเกิน (วงจรเปิด)", "เช็คปลั๊ก IAT หลุดหรือสายไฟขาด"),
         "P0115" to DtcCode("P0115", "MIL 7", "เซ็นเซอร์อุณหภูมิน้ำ/น้ำมันเครื่อง ECT", "เช็คความต้านทานเซ็นเซอร์อุณหภูมิและน้ำหล่อเย็น"),
+        "P0117" to DtcCode("P0117", "MIL 7", "สัญญาณ ECT ต่ำเกิน (ร้อนจัด/ช็อต)", "เช็คสายไฟ ECT ช็อตลงกราวด์และระดับน้ำหล่อเย็น"),
+        "P0118" to DtcCode("P0118", "MIL 7", "สัญญาณ ECT สูงเกิน (ปลั๊กหลุด/ขาด)", "เช็คปลั๊กเซ็นเซอร์อุณหภูมิเสื้อสูบหลวมหรือสายขาด"),
         "P0120" to DtcCode("P0120", "MIL 8", "เซ็นเซอร์ตำแหน่งลิ้นเร่ง TPS", "เช็คโวลต์เดินเบา TPS (~0.45–0.55V) และปลั๊กหลวม"),
+        "P0121" to DtcCode("P0121", "MIL 8", "สัญญาณ TPS ไม่สอดคล้องกับรอบ", "รันเทส TPS Sweep เพื่อหาจุดบอด/กระตุกของแผ่นความต้านทาน"),
+        "P0122" to DtcCode("P0122", "MIL 8", "แรงดัน TPS ต่ำเกิน", "เช็คสายไฟ TPS ขาดลงกราวด์หรือไฟ 5V จากกล่องหาย"),
+        "P0123" to DtcCode("P0123", "MIL 8", "แรงดัน TPS สูงเกิน", "เช็คสายกราวด์ TPS หลุดหรือปรับตัวเร่งตึงเกิน"),
         "P0130" to DtcCode("P0130", "MIL 21", "เซ็นเซอร์ออกซิเจน O2 / Lambda", "เช็คสาย O2 ใกล้คอท่อไอเสีย หรือจูนน้ำมันบาง/หนาเกินขีด"),
+        "P0131" to DtcCode("P0131", "MIL 21", "สัญญาณ O2 ต่ำค้าง (บาง/ช็อต)", "เช็คคอท่อรั่ว ปั๊มติ๊กอ่อน หัวฉีดตัน หรือสาย O2 ช็อต"),
+        "P0132" to DtcCode("P0132", "MIL 21", "สัญญาณ O2 สูงค้าง (หนา)", "เช็คกรองอากาศตัน หัวฉีดรั่ว หรือแรงดันน้ำมันสูงเกิน"),
+        "P0134" to DtcCode("P0134", "MIL 21", "ไม่พบสัญญาณตอบสนองจาก O2", "เช็คปลั๊ก O2 หลวม/สายไหม้โดนท่อไอเสีย"),
+        "P0171" to DtcCode("P0171", "MIL 21", "ส่วนผสมน้ำมันบางเกินขีด (Lean)", "เช็คท่อไอดีรั่ว ปั๊มติ๊กตก กรองเบนซิน/หัวฉีดตัน"),
+        "P0172" to DtcCode("P0172", "MIL 21", "ส่วนผสมน้ำมันหนาเกินขีด (Rich)", "เช็คกรองอากาศอุดตัน หัวฉีดหยด/รั่ว หรือเซ็นเซอร์ ECT เพี้ยน"),
         "P0201" to DtcCode("P0201", "MIL 12", "วงจรหัวฉีดน้ำมัน #1 ขัดข้อง", "เช็คความต้านทานคอยล์หัวฉีด (~10–14 Ω) และปลั๊ก"),
+        "P0230" to DtcCode("P0230", "MIL 19", "วงจรรีเลย์/ปั๊มติ๊กขัดข้อง", "เช็คฟิวส์ รีเลย์ปั๊มติ๊ก และเสียงปั๊มทำงานตอนบิดกุญแจ ON"),
+        "P0300" to DtcCode("P0300", null, "จุดระเบิดพลาดหลายจังหวะ (Misfire)", "เช็คหัวเทียน คอยล์จุดระเบิด ระยะห่างวาล์ว และกำลังอัด"),
+        "P0301" to DtcCode("P0301", null, "จุดระเบิดพลาดสูบ #1", "เปลี่ยน/ตรวจเขี้ยวหัวเทียน เช็คปลั๊กหัวเทียนและคอยล์"),
         "P0335" to DtcCode("P0335", "MIL 52", "เซ็นเซอร์เพลาข้อเหวี่ยง CKP", "เช็คปลั๊กมัดข้าวต้ม / คราบโลหะติดหัวเซ็นเซอร์"),
-        "P0560" to DtcCode("P0560", null, "แรงดันระบบไฟแบตเตอรี่ผิดปกติ", "เช็คแผ่นชาร์จ แบตเตอรี่ และจุดกราวด์หลัก (ควรนิ่ง ~12.4–14.4V)")
+        "P0351" to DtcCode("P0351", null, "วงจรคอยล์จุดระเบิด #1 ขัดข้อง", "เช็คสายไฟเลี้ยงคอยล์ กราวด์ และความต้านทานขดลวดคอยล์"),
+        "P0460" to DtcCode("P0460", null, "วงจรลูกลอยวัดระดับน้ำมัน", "เช็คปลั๊กลูกลอยในถังน้ำมันและขั้วไฟ"),
+        "P0480" to DtcCode("P0480", null, "วงจรรีเลย์พัดลมหม้อน้ำขัดข้อง", "เช็ครีเลย์ ฟิวส์พัดลม และขั้วมอเตอร์พัดลม"),
+        "P0500" to DtcCode("P0500", "MIL 11", "เซ็นเซอร์ความเร็วรถ VSS ขัดข้อง", "เช็คสาย/เซ็นเซอร์ความเร็วล้อหลังหรือเฟืองท้าย"),
+        "P0505" to DtcCode("P0505", "MIL 29", "ระบบเดินเบา IACV / ISC ขัดข้อง", "ล้างเรือนลิ้นเร่ง ช่องทางเดินอากาศ IACV และรีเซ็ตเดินเบา"),
+        "P0560" to DtcCode("P0560", null, "แรงดันระบบไฟแบตเตอรี่ผิดปกติ", "เช็คแผ่นชาร์จ แบตเตอรี่ และจุดกราวด์หลัก (ควรนิ่ง ~12.4–14.4V)"),
+        "P0601" to DtcCode("P0601", "MIL 33", "หน่วยความจำ/EEPROM กล่อง ECU ผิดพลาด", "ตรวจสอบแรงดันไฟแบตตอนสตาร์ทและรีเช็คปลั๊กกล่อง ECU"),
+        "U0100" to DtcCode("U0100", null, "ขาดการสื่อสาร CAN กับกล่อง ECM/ECU", "เช็คสายคู่ CAN-H/CAN-L และฟิวส์ระบบไฟหลัก")
     )
 
     val PINOUT_GUIDES: List<ConnectorPinoutGuide> = listOf(

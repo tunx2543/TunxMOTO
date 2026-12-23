@@ -1,0 +1,95 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidTimestamp(val) {
+      return val is timestamp && val <= request.time;
+    }
+
+    function isValidServiceLog(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'partName', 'category', 'mileageKm',
+          'intervalKm', 'costThb', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'userId', 'partName', 'category', 'mileageKm',
+          'intervalKm', 'costThb', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && isNonEmptyString(data.partName, 80)
+        && isNonEmptyString(data.category, 40)
+        && data.mileageKm is int && data.mileageKm >= 0 && data.mileageKm <= 999999
+        && data.intervalKm is int && data.intervalKm >= 500 && data.intervalKm <= 100000
+        && (data.costThb is int || data.costThb is float) && data.costThb >= 0 && data.costThb <= 500000
+        && isBoundedString(data.note, 300)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidFuelLog(data, userId) {
+      return data.keys().hasOnly([
+          'userId', 'odometerKm', 'liters', 'pricePerLiter',
+          'totalThb', 'fuelType', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasAll([
+          'userId', 'odometerKm', 'liters', 'pricePerLiter',
+          'totalThb', 'fuelType', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.userId == userId
+        && data.odometerKm is int && data.odometerKm >= 0 && data.odometerKm <= 999999
+        && (data.liters is int || data.liters is float) && data.liters > 0 && data.liters <= 100
+        && (data.pricePerLiter is int || data.pricePerLiter is float) && data.pricePerLiter >= 0 && data.pricePerLiter <= 500
+        && (data.totalThb is int || data.totalThb is float) && data.totalThb >= 0 && data.totalThb <= 50000
+        && isNonEmptyString(data.fuelType, 30)
+        && isBoundedString(data.note, 300)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    // ===============================================================
+    // Owner-Private User Subcollections
+    // ===============================================================
+    match /users/{userId}/serviceLogs/{logId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidServiceLog(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidServiceLog(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwner(userId);
+    }
+
+    match /users/{userId}/fuelLogs/{logId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidFuelLog(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && isValidFuelLog(request.resource.data, userId)
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if isOwner(userId);
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

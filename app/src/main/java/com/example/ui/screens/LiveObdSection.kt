@@ -99,11 +99,18 @@ fun LiveObdSection(
     onStartTpsSweep: () -> Unit,
     onStopTpsSweep: () -> Unit,
     onResetTpsSweep: () -> Unit,
+    onStartBatteryTest: () -> Unit,
+    onStopBatteryTest: () -> Unit,
+    onResetBatteryTest: () -> Unit,
+    onReadFreezeFrame: () -> Unit,
+    onBuildDiagnosticReport: () -> String,
+    bikeName: String,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var selectedTableId by remember { mutableIntStateOf(0x17) }
+    var showRidingHud by remember { androidx.compose.runtime.mutableStateOf(false) }
 
     val btPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -155,6 +162,20 @@ fun LiveObdSection(
     ) {
         // 0. Live Battery / Temperature Safety Gate
         SafetyGateCard(session = session)
+
+        // 0.5 Full-Screen Live Riding Dashboard HUD Launcher
+        Button(
+            onClick = { showRidingHud = true },
+            colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyan),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("open_riding_hud_btn")
+        ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = ObsidianBg, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("เปิดหน้าจอแดชบอร์ดขี่จริง (HUD + เสียงเตือนร้อน)", color = ObsidianBg, style = MaterialTheme.typography.labelLarge)
+        }
 
         // 1. Hardware Connection Panel (Honest — NO fake telemetry)
         Surface(
@@ -450,6 +471,29 @@ fun LiveObdSection(
             onResetTpsSweep = onResetTpsSweep
         )
 
+        // 2.6 Battery Crank / Charge Test (0142)
+        BatteryTestCard(
+            session = session,
+            onStart = onStartBatteryTest,
+            onStop = onStopBatteryTest,
+            onReset = onResetBatteryTest
+        )
+
+        // 2.7 Freeze Frame (Mode 02) & Cooling Fan Cut-In Tracker + Share to LINE
+        FreezeFrameAndFanCard(
+            session = session,
+            onReadFreezeFrame = onReadFreezeFrame,
+            onShareReport = {
+                val report = onBuildDiagnosticReport()
+                val shareIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_SUBJECT, "รายงานตรวจเช็ค $bikeName")
+                    putExtra(android.content.Intent.EXTRA_TEXT, report)
+                }
+                context.startActivity(android.content.Intent.createChooser(shareIntent, "แชร์รายงานตรวจเช็คให้ช่าง / LINE"))
+            }
+        )
+
         // 3. DTC Reader & Clearer
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -697,6 +741,14 @@ fun LiveObdSection(
                 )
             }
         }
+    }
+
+    if (showRidingHud) {
+        RidingDashboardDialog(
+            session = session,
+            bikeName = bikeName,
+            onDismiss = { showRidingHud = false }
+        )
     }
 }
 

@@ -204,6 +204,20 @@ class LiveDiagnosticClient(private val context: Context) {
         }
     }
 
+    suspend fun readFreezeFrame(): FreezeFrameSnapshot = withContext(Dispatchers.IO) {
+        val pids = listOf("020C00", "021100", "020500", "020B00", "020600", "020D00")
+        var snapshot = FreezeFrameSnapshot()
+        val rawParts = mutableListOf<String>()
+        for (cmd in pids) {
+            val raw = sendAndRead(cmd, 450L)
+            if (raw.isNotBlank()) {
+                rawParts.add("$cmd:$raw")
+                snapshot = ObdProtocols.applyMode02Response(snapshot, raw)
+            }
+        }
+        snapshot.copy(rawSummary = rawParts.joinToString(" | ").take(320))
+    }
+
     suspend fun sendHondaKlineInit(onLog: (String) -> Unit): Result<String> =
         withContext(Dispatchers.IO) {
             val conn = usbConnection

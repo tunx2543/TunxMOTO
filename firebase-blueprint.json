@@ -1,0 +1,51 @@
+{
+  "entities": {
+    "ServiceLog": {
+      "title": "ServiceLog",
+      "description": "User motorcycle maintenance and part replacement log entry",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "partName": { "type": "string", "description": "Name of maintained part (e.g. น้ำมันเครื่อง)" },
+        "category": { "type": "string", "description": "Maintenance category key" },
+        "mileageKm": { "type": "integer", "description": "Odometer reading in km when serviced" },
+        "intervalKm": { "type": "integer", "description": "Recommended service interval in km" },
+        "costThb": { "type": "number", "description": "Cost in THB" },
+        "note": { "type": "string", "description": "Optional workshop note" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "partName", "category", "mileageKm", "intervalKm", "costThb", "note", "createdAt", "updatedAt"]
+    },
+    "FuelLog": {
+      "title": "FuelLog",
+      "description": "User motorcycle fuel fill-up entry for real km/L and THB/km calculation",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "odometerKm": { "type": "integer", "description": "Odometer reading in km at fill-up" },
+        "liters": { "type": "number", "description": "Fuel volume added in liters" },
+        "pricePerLiter": { "type": "number", "description": "Fuel price per liter in THB" },
+        "totalThb": { "type": "number", "description": "Total amount paid in THB" },
+        "fuelType": { "type": "string", "description": "Fuel grade label (e.g. แก๊สโซฮอล์ 95)" },
+        "note": { "type": "string", "description": "Optional station or riding note" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "odometerKm", "liters", "pricePerLiter", "totalThb", "fuelType", "note", "createdAt", "updatedAt"]
+    }
+  },
+  "auth": {
+    "providers": ["google.com"]
+  },
+  "firestore": {
+    "/users/{userId}/serviceLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ServiceLog" },
+      "description": "Owner-private maintenance log entries"
+    },
+    "/users/{userId}/fuelLogs/{logId}": {
+      "schema": { "$ref": "#/entities/FuelLog" },
+      "description": "Owner-private fuel fill-up entries"
+    }
+  }
+}

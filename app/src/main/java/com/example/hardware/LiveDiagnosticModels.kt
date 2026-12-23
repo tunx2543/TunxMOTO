@@ -107,5 +107,8 @@ data class DiagnosticSessionState(
         detail = "เมื่อเชื่อมต่อแล้ว ระบบจะเฝ้าระวังแรงดันแบต (≥ 12.4V) และความร้อนเครื่อง (< 105°C) อัตโนมัติ",
         blockWriteActions = false
     ),
-    val tpsSweep: TpsSweepState = TpsSweepState()
+    val tpsSweep: TpsSweepState = TpsSweepState(),
+    val batteryTest: BatteryTestState = BatteryTestState(),
+    val coolingTracker: CoolingFanTrackerState = CoolingFanTrackerState(),
+    val freezeFrame: FreezeFrameSnapshot = FreezeFrameSnapshot()
 )

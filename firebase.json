@@ -1,0 +1,12 @@
+{
+  "firestore": {
+    "database": "ai-studio-android-tunxmoto-f5b5bf73-b1b8-4cb8-b72b-63325294c338",
+    "rules": "firestore.rules"
+  },
+  "emulators": {
+    "firestore": {
+      "port": 8085,
+      "singleProjectMode": true
+    }
+  }
+}

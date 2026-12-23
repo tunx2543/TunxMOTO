@@ -151,6 +151,12 @@ fun TuneScreen(
     onStartTpsSweep: () -> Unit,
     onStopTpsSweep: () -> Unit,
     onResetTpsSweep: () -> Unit,
+    onStartBatteryTest: () -> Unit,
+    onStopBatteryTest: () -> Unit,
+    onResetBatteryTest: () -> Unit,
+    onReadFreezeFrame: () -> Unit,
+    onBuildDiagnosticReport: () -> String,
+    onRunAiFaultDiagnosis: (List<String>, String) -> Unit,
     onNotify: (String) -> Unit,
     onGoToParts: () -> Unit,
     onGoToDyno: () -> Unit,
@@ -399,29 +405,34 @@ fun TuneScreen(
             }
         }
 
-        // 1.5 Sub-Tab Switcher: Engine Hardware | ECU Studio | Live OBD2 & K-Line
+        // 1.5 Sub-Tab Switcher: Engine | OBD2 & HUD | X-Ray AI | Service Log
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf(
                     Triple(TuneSubTab.ENGINE, "เครื่องยนต์", "subtab_engine"),
-                    Triple(TuneSubTab.ECU_STUDIO, "ECU Studio", "subtab_ecu"),
-                    Triple(TuneSubTab.LIVE_OBD, "ต่อรถจริง", "subtab_obd")
+                    Triple(TuneSubTab.LIVE_OBD, "OBD2 & HUD", "subtab_obd"),
+                    Triple(TuneSubTab.XRAY_DIAG, "X-Ray AI", "subtab_xray"),
+                    Triple(TuneSubTab.SERVICE_LOG, "ซ่อมบำรุง", "subtab_service_log")
                 ).forEach { (tab, label, tag) ->
                     val selected = uiState.tuneSubTab == tab
                     Surface(
                         onClick = { onSelectSubTab(tab) },
                         modifier = Modifier
-                            .weight(1f)
                             .height(48.dp)
                             .testTag(tag),
                         shape = MaterialTheme.shapes.medium,
                         color = if (selected) RacingOrangeContainer else ChassisSurface,
                         border = BorderStroke(1.dp, if (selected) RacingOrange else ChassisOutline)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        ) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelLarge,
@@ -434,34 +445,21 @@ fun TuneScreen(
             }
         }
 
-        if (uiState.tuneSubTab == TuneSubTab.ECU_STUDIO) {
+        if (uiState.tuneSubTab == TuneSubTab.XRAY_DIAG) {
             item {
-                EcuStudioSection(
-                    uiState = uiState,
-                    onToggleEnabled = onToggleEcuEnabled,
-                    onSelectLoadStrategy = onSelectEcuLoadStrategy,
-                    onUpdateCell = onUpdateEcuCell,
-                    onToggleCellLock = onToggleEcuCellLock,
-                    onClearAllLocks = onClearAllEcuLocks,
-                    onUndo = onUndoEcu,
-                    onRedo = onRedoEcu,
-                    onAutoTune = onAutoTuneEcu,
-                    onSmoothMap = onSmoothEcuMap,
-                    onTrimMap = onTrimEcuMap,
-                    onResetMap = onResetEcuMap,
-                    onUpdateCalibration = onUpdateEcuCalibration,
-                    onSaveCsv = { mapType ->
-                        pendingCsvContent = onBuildEcuCsv(mapType)
-                        val fileName = "mototune_${platform.id}_${mapType.name.lowercase()}.csv"
-                        saveCsvLauncher.launch(fileName)
-                    },
-                    onImportCsv = { mapType ->
-                        pendingImportMapType = mapType
-                        importMapCsvLauncher.launch(arrayOf("text/*", "text/csv", "application/octet-stream"))
-                    },
-                    onShareCsv = shareCsv,
-                    onGoToDyno = onGoToDyno
+                XrayFaultSection(
+                    bikeName = platform.name,
+                    yearLabel = platform.yearLabel,
+                    session = uiState.liveDiagnostic,
+                    aiState = uiState.aiFaultState,
+                    onRunDiagnosis = onRunAiFaultDiagnosis
                 )
+            }
+        }
+
+        if (uiState.tuneSubTab == TuneSubTab.SERVICE_LOG) {
+            item {
+                ServiceAndFuelLogSection(onNotify = onNotify)
             }
         }
 
@@ -491,6 +489,12 @@ fun TuneScreen(
                     onStartTpsSweep = onStartTpsSweep,
                     onStopTpsSweep = onStopTpsSweep,
                     onResetTpsSweep = onResetTpsSweep,
+                    onStartBatteryTest = onStartBatteryTest,
+                    onStopBatteryTest = onStopBatteryTest,
+                    onResetBatteryTest = onResetBatteryTest,
+                    onReadFreezeFrame = onReadFreezeFrame,
+                    onBuildDiagnosticReport = onBuildDiagnosticReport,
+                    bikeName = "${platform.name} (${platform.yearLabel})",
                     onNotify = onNotify
                 )
             }

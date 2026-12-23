@@ -53,8 +53,9 @@ enum class MainTab {
 
 enum class TuneSubTab {
     ENGINE,
-    ECU_STUDIO,
-    LIVE_OBD
+    LIVE_OBD,
+    XRAY_DIAG,
+    SERVICE_LOG
 }
 
 enum class TestMode {
@@ -117,6 +118,7 @@ data class MotoTuneUiState(
     val assembledPartIds: Set<String> = emptySet(),
     val dynoState: DynoRunState = DynoRunState(),
     val liveDiagnostic: DiagnosticSessionState = DiagnosticSessionState(),
+    val aiFaultState: com.example.ai.AiFaultUiState = com.example.ai.AiFaultUiState.Idle,
     val gpsState: com.example.hardware.GpsSessionState = com.example.hardware.GpsSessionState(),
     val activeBuildLabel: String = "${EnginePlatforms.WAVE_125.yearLabel} เดิมโรงงาน"
 )
@@ -128,6 +130,8 @@ class MotoTuneViewModel(
 ) : ViewModel() {
 
     private val gpsDragEngine = com.example.hardware.GpsDragEngine()
+    private val aiFaultRepository by lazy { com.example.ai.AiFaultDiagnosisRepository() }
+    private var aiDiagnosisJob: Job? = null
 
     private val _uiState = MutableStateFlow(MotoTuneUiState())
     val uiState: StateFlow<MotoTuneUiState> = _uiState.asStateFlow()
@@ -590,6 +594,8 @@ class MotoTuneViewModel(
                     telemetry = LiveTelemetry(),
                     safetyGate = com.example.hardware.DataloggerEngine.evaluateSafetyGate(LiveTelemetry(), isConnected = false),
                     tpsSweep = com.example.hardware.TpsSweepState(),
+                    batteryTest = com.example.hardware.BatteryTestState(),
+                    coolingTracker = com.example.hardware.CoolingFanTrackerState(),
                     statusMessage = "ตัดการเชื่อมต่อแล้ว"
                 )
             )
@@ -605,10 +611,14 @@ class MotoTuneViewModel(
                 val nextSweep = if (s.liveDiagnostic.tpsSweep.isRecording) {
                     com.example.hardware.SensorHealthEngine.finalizeTpsSweep(s.liveDiagnostic.tpsSweep)
                 } else s.liveDiagnostic.tpsSweep
+                val nextBattery = if (s.liveDiagnostic.batteryTest.isRecording) {
+                    com.example.hardware.BatteryAndCoolingEngine.finalizeBatteryTest(s.liveDiagnostic.batteryTest)
+                } else s.liveDiagnostic.batteryTest
                 s.copy(
                     liveDiagnostic = s.liveDiagnostic.copy(
                         isPolling = false,
-                        tpsSweep = nextSweep
+                        tpsSweep = nextSweep,
+                        batteryTest = nextBattery
                     )
                 )
             }
@@ -627,12 +637,15 @@ class MotoTuneViewModel(
             var pidIndex = 0
             while (isActive && client.isConnected()) {
                 val fastTpsMode = _uiState.value.liveDiagnostic.tpsSweep.isRecording
-                val pid = if (fastTpsMode) {
-                    "0111"
-                } else {
-                    val p = pids[pidIndex % pids.size]
-                    pidIndex++
-                    p
+                val fastBatteryMode = _uiState.value.liveDiagnostic.batteryTest.isRecording
+                val pid = when {
+                    fastTpsMode -> "0111"
+                    fastBatteryMode -> "0142"
+                    else -> {
+                        val p = pids[pidIndex % pids.size]
+                        pidIndex++
+                        p
+                    }
                 }
                 val raw = client.queryMode01(pid)
                 if (raw.isNotBlank()) {
@@ -656,6 +669,22 @@ class MotoTuneViewModel(
                             )
                         } else {
                             s.liveDiagnostic.tpsSweep
+                        }
+                        val nextBattery = if (pid == "0142" && s.liveDiagnostic.batteryTest.isRecording && nextTel.batteryVolts != null) {
+                            com.example.hardware.BatteryAndCoolingEngine.recordBatterySample(
+                                current = s.liveDiagnostic.batteryTest,
+                                volts = nextTel.batteryVolts
+                            )
+                        } else {
+                            s.liveDiagnostic.batteryTest
+                        }
+                        val nextCooling = if (pid == "0105" && nextTel.ectC != null) {
+                            com.example.hardware.BatteryAndCoolingEngine.updateCoolingTracker(
+                                current = s.liveDiagnostic.coolingTracker,
+                                ectC = nextTel.ectC
+                            )
+                        } else {
+                            s.liveDiagnostic.coolingTracker
                         }
                         val nextFrames = if (s.liveDiagnostic.isRecordingLog && nextTel.hasAnyData) {
                             val elapsed = ((System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)) / 1000f
@@ -683,12 +712,14 @@ class MotoTuneViewModel(
                                 telemetry = nextTel,
                                 safetyGate = nextGate,
                                 tpsSweep = nextSweep,
+                                batteryTest = nextBattery,
+                                coolingTracker = nextCooling,
                                 recordedFrames = nextFrames
                             )
                         )
                     }
                 }
-                delay(if (fastTpsMode) 75L else 120L)
+                delay(if (fastTpsMode || fastBatteryMode) 75L else 120L)
             }
             _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = false)) }
         }
@@ -731,6 +762,103 @@ class MotoTuneViewModel(
                     tpsSweep = com.example.hardware.TpsSweepState()
                 )
             )
+        }
+    }
+
+    fun startBatteryTest() {
+        val client = diagnosticClient
+        if (client == null || !client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนเริ่มเทสแบตเตอรี่")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                liveDiagnostic = it.liveDiagnostic.copy(
+                    batteryTest = com.example.hardware.BatteryTestState(
+                        isRecording = true,
+                        verdict = com.example.hardware.BatteryVerdict.RECORDING,
+                        detailTh = "กำลังอ่านแรงดัน 0142 แบบไว — กดสตาร์ทแล้วเร่งเครื่อง ~3,000 RPM จากนั้นกดหยุด"
+                    )
+                )
+            )
+        }
+        if (!_uiState.value.liveDiagnostic.isPolling) {
+            toggleObdPolling()
+        }
+        emitMessage("เริ่มบันทึกแรงดันแบต/ชาร์จแล้ว")
+    }
+
+    fun stopBatteryTest() {
+        val finalized = com.example.hardware.BatteryAndCoolingEngine.finalizeBatteryTest(
+            _uiState.value.liveDiagnostic.batteryTest
+        )
+        _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(batteryTest = finalized)) }
+        emitMessage("สรุปผลแบต/ชาร์จ: ${finalized.verdict.titleTh}")
+    }
+
+    fun resetBatteryTest() {
+        _uiState.update {
+            it.copy(liveDiagnostic = it.liveDiagnostic.copy(batteryTest = com.example.hardware.BatteryTestState()))
+        }
+    }
+
+    fun readFreezeFrame() {
+        val client = diagnosticClient ?: return
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่าน Freeze Frame")
+            return
+        }
+        viewModelScope.launch {
+            val ff = client.readFreezeFrame()
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        freezeFrame = ff,
+                        protocolLog = (s.liveDiagnostic.protocolLog + "Mode 02 → ${if (ff.hasAnyData) "OK" else "No Data"}").takeLast(12)
+                    )
+                )
+            }
+            emitMessage(if (ff.hasAnyData) "อ่านข้อมูล Freeze Frame สำเร็จ" else "ไม่พบข้อมูล Freeze Frame ในกล่อง ECU")
+        }
+    }
+
+    fun buildShareableDiagnosticReport(): String {
+        val s = _uiState.value
+        val p = s.simulation.platform
+        return ObdProtocols.buildDiagnosticReportText(p.name, p.yearLabel, s.liveDiagnostic)
+    }
+
+    fun runAiFaultDiagnosis(selectedSymptoms: List<String>, customNote: String) {
+        aiDiagnosisJob?.cancel()
+        val s = _uiState.value
+        val platform = s.simulation.platform
+        val report = ObdProtocols.buildDiagnosticReportText(platform.name, platform.yearLabel, s.liveDiagnostic)
+        val prompt = buildString {
+            appendLine("กรุณาวิเคราะห์อาการเสียของรถมอเตอร์ไซค์คันนี้อย่างละเอียดและระบุ hotspotId ที่แม่นยำ:")
+            appendLine("รุ่นรถ: ${platform.name} (${platform.yearLabel}) · ซีซีปรับแต่งปัจจุบัน: ${String.format("%.1f", s.simulation.displacementCc)} cc")
+            appendLine("อาการที่ผู้ใช้เลือก: ${if (selectedSymptoms.isEmpty()) "ไม่ได้เลือก" else selectedSymptoms.joinToString(", ")}")
+            appendLine("คำอธิบายเพิ่มเติมจากผู้ใช้: ${customNote.ifBlank { "ไม่มี" }}")
+            appendLine()
+            appendLine("ข้อมูลตรวจเช็คจากแอพ (ถ้ามี — อย่าแต่งค่าที่ขึ้นเป็น —):")
+            appendLine(report)
+        }
+        _uiState.update { it.copy(aiFaultState = com.example.ai.AiFaultUiState.Loading("กำลังเตรียมข้อมูลส่งวิเคราะห์...")) }
+        aiDiagnosisJob = viewModelScope.launch {
+            val res = aiFaultRepository.diagnose(prompt) { statusMsg ->
+                _uiState.update { it.copy(aiFaultState = com.example.ai.AiFaultUiState.Loading(statusMsg)) }
+            }
+            res.onSuccess { diagnosis ->
+                _uiState.update { it.copy(aiFaultState = com.example.ai.AiFaultUiState.Success(diagnosis)) }
+                emitMessage("AI วิเคราะห์จุดเสียเสร็จสิ้น (${diagnosis.predictions.size} ตำแหน่ง)")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        aiFaultState = com.example.ai.AiFaultUiState.Error(
+                            err.message ?: "วิเคราะห์อาการเสียด้วย AI ไม่สำเร็จ"
+                        )
+                    )
+                }
+            }
         }
     }
 
