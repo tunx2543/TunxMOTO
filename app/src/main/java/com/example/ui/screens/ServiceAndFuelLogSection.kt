@@ -82,6 +82,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ServiceAndFuelLogSection(
     onNotify: (String) -> Unit,
+    forcedTab: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -156,7 +157,8 @@ fun ServiceAndFuelLogSection(
             )
         }
 
-        var logTab by remember { mutableStateOf("service") }
+        var internalLogTab by remember { mutableStateOf("service") }
+        val logTab = forcedTab ?: internalLogTab
 
         Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // Signed-in Header
@@ -193,32 +195,34 @@ fun ServiceAndFuelLogSection(
                 }
             }
 
-            // Tab Switcher
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(
-                    onClick = { logTab = "service" },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (logTab == "service") RacingOrangeContainer else ChassisSurface,
-                    border = BorderStroke(1.dp, if (logTab == "service") RacingOrange else ChassisOutline),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("log_tab_service")
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                        Icon(Icons.Rounded.Build, contentDescription = null, tint = if (logTab == "service") RacingOrange else TextSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("ซ่อมบำรุง (${serviceLogs.size})", color = if (logTab == "service") RacingOrange else TextSecondary, style = MaterialTheme.typography.labelLarge)
+            // Tab Switcher (only shown when used standalone)
+            if (forcedTab == null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = { internalLogTab = "service" },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (logTab == "service") RacingOrangeContainer else ChassisSurface,
+                        border = BorderStroke(1.dp, if (logTab == "service") RacingOrange else ChassisOutline),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("log_tab_service")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                            Icon(Icons.Rounded.Build, contentDescription = null, tint = if (logTab == "service") RacingOrange else TextSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("ซ่อมบำรุง (${serviceLogs.size})", color = if (logTab == "service") RacingOrange else TextSecondary, style = MaterialTheme.typography.labelLarge)
+                        }
                     }
-                }
-                Surface(
-                    onClick = { logTab = "fuel" },
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (logTab == "fuel") RacingOrangeContainer else ChassisSurface,
-                    border = BorderStroke(1.dp, if (logTab == "fuel") RacingOrange else ChassisOutline),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("log_tab_fuel")
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                        Icon(Icons.Rounded.LocalGasStation, contentDescription = null, tint = if (logTab == "fuel") RacingOrange else TextSecondary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("เติมน้ำมัน (${fuelLogs.size})", color = if (logTab == "fuel") RacingOrange else TextSecondary, style = MaterialTheme.typography.labelLarge)
+                    Surface(
+                        onClick = { internalLogTab = "fuel" },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (logTab == "fuel") RacingOrangeContainer else ChassisSurface,
+                        border = BorderStroke(1.dp, if (logTab == "fuel") RacingOrange else ChassisOutline),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("log_tab_fuel")
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                            Icon(Icons.Rounded.LocalGasStation, contentDescription = null, tint = if (logTab == "fuel") RacingOrange else TextSecondary, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("เติมน้ำมัน (${fuelLogs.size})", color = if (logTab == "fuel") RacingOrange else TextSecondary, style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 }
             }

@@ -3,6 +3,7 @@ package com.example.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,14 +11,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BuildCircle
+import androidx.compose.material.icons.outlined.DirectionsBike
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.rounded.Build
-import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BuildCircle
+import androidx.compose.material.icons.rounded.DirectionsBike
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
@@ -46,19 +47,23 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.ui.screens.AssemblyScreen
+import com.example.ui.components.BikeSelectorTopBar
+import com.example.ui.screens.CareScreen
+import com.example.ui.screens.DiagScreen
 import com.example.ui.screens.DynoScreen
-import com.example.ui.screens.GarageScreen
-import com.example.ui.screens.PartsScreen
 import com.example.ui.screens.TuneScreen
+import com.example.ui.screens.XrayScreen
 import com.example.ui.theme.ChassisSurface
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.RacingOrange
 import com.example.ui.theme.RacingOrangeContainer
 import com.example.ui.theme.StatusCritical
 import com.example.ui.theme.TextMuted
+import com.example.ui.viewmodel.CareSubTab
+import com.example.ui.viewmodel.DiagSubTab
 import com.example.ui.viewmodel.MainTab
 import com.example.ui.viewmodel.MotoTuneViewModel
+import com.example.ui.viewmodel.TuneSubTab
 
 private data class NavDestination(
     val tab: MainTab,
@@ -69,11 +74,11 @@ private data class NavDestination(
 )
 
 private val Destinations = listOf(
+    NavDestination(MainTab.DIAG, R.string.nav_diag, Icons.Rounded.DirectionsBike, Icons.Outlined.DirectionsBike, "nav_diag"),
+    NavDestination(MainTab.XRAY, R.string.nav_xray, Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome, "nav_xray"),
     NavDestination(MainTab.TUNE, R.string.nav_tune, Icons.Rounded.Tune, Icons.Outlined.Tune, "nav_tune"),
-    NavDestination(MainTab.PARTS, R.string.nav_parts, Icons.Rounded.Inventory2, Icons.Outlined.Inventory2, "nav_parts"),
-    NavDestination(MainTab.ASSEMBLY, R.string.nav_assembly, Icons.Rounded.Build, Icons.Outlined.Build, "nav_assembly"),
     NavDestination(MainTab.DYNO, R.string.nav_dyno, Icons.Rounded.Speed, Icons.Outlined.Speed, "nav_dyno"),
-    NavDestination(MainTab.GARAGE, R.string.nav_garage, Icons.Rounded.Shield, Icons.Outlined.Shield, "nav_garage")
+    NavDestination(MainTab.CARE, R.string.nav_care, Icons.Rounded.BuildCircle, Icons.Outlined.BuildCircle, "nav_care")
 )
 
 @Composable
@@ -88,16 +93,32 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
         }
     }
 
-    // Back handler returns from ECU/OBD sub-tab to Engine first, then from secondary tabs to Tune
-    BackHandler(enabled = uiState.activeTab != MainTab.TUNE || uiState.tuneSubTab != com.example.ui.viewmodel.TuneSubTab.ENGINE) {
-        if (uiState.activeTab == MainTab.TUNE && uiState.tuneSubTab != com.example.ui.viewmodel.TuneSubTab.ENGINE) {
-            viewModel.selectTuneSubTab(com.example.ui.viewmodel.TuneSubTab.ENGINE)
-        } else {
-            viewModel.selectTab(MainTab.TUNE)
+    val isAtNestedSubTab = (uiState.activeTab == MainTab.DIAG && uiState.diagSubTab != DiagSubTab.LIVE) ||
+        (uiState.activeTab == MainTab.TUNE && uiState.tuneSubTab != TuneSubTab.ENGINE) ||
+        (uiState.activeTab == MainTab.CARE && uiState.careSubTab != CareSubTab.SERVICE)
+
+    BackHandler(enabled = uiState.activeTab != MainTab.DIAG || isAtNestedSubTab) {
+        when {
+            uiState.activeTab == MainTab.DIAG && uiState.diagSubTab != DiagSubTab.LIVE ->
+                viewModel.selectDiagSubTab(DiagSubTab.LIVE)
+            uiState.activeTab == MainTab.TUNE && uiState.tuneSubTab != TuneSubTab.ENGINE ->
+                viewModel.selectTuneSubTab(TuneSubTab.ENGINE)
+            uiState.activeTab == MainTab.CARE && uiState.careSubTab != CareSubTab.SERVICE ->
+                viewModel.selectCareSubTab(CareSubTab.SERVICE)
+            else -> viewModel.selectTab(MainTab.DIAG)
         }
     }
 
     val criticalCount = uiState.simulation.criticalCount
+    val dtcCount = uiState.liveDiagnostic.dtcCodes.size
+    val platform = uiState.simulation.platform
+    val screenTitle = when (uiState.activeTab) {
+        MainTab.DIAG -> stringResource(R.string.nav_diag)
+        MainTab.XRAY -> stringResource(R.string.nav_xray)
+        MainTab.TUNE -> stringResource(R.string.nav_tune)
+        MainTab.DYNO -> stringResource(R.string.nav_dyno)
+        MainTab.CARE -> stringResource(R.string.nav_care)
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
@@ -115,16 +136,21 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                     ) {
                         Destinations.forEach { dest ->
                             val selected = uiState.activeTab == dest.tab
+                            val badgeCount = when (dest.tab) {
+                                MainTab.DIAG -> dtcCount
+                                MainTab.CARE -> criticalCount
+                                else -> 0
+                            }
                             NavigationBarItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(dest.tab) },
                                 modifier = Modifier.testTag(dest.testTag),
                                 icon = {
-                                    if (dest.tab == MainTab.GARAGE && criticalCount > 0) {
+                                    if (badgeCount > 0) {
                                         BadgedBox(
                                             badge = {
                                                 Badge(containerColor = StatusCritical) {
-                                                    Text(criticalCount.toString())
+                                                    Text(badgeCount.toString())
                                                 }
                                             }
                                         ) {
@@ -169,16 +195,21 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                     NavigationRail(containerColor = ChassisSurface) {
                         Destinations.forEach { dest ->
                             val selected = uiState.activeTab == dest.tab
+                            val badgeCount = when (dest.tab) {
+                                MainTab.DIAG -> dtcCount
+                                MainTab.CARE -> criticalCount
+                                else -> 0
+                            }
                             NavigationRailItem(
                                 selected = selected,
                                 onClick = { viewModel.selectTab(dest.tab) },
                                 modifier = Modifier.testTag(dest.testTag),
                                 icon = {
-                                    if (dest.tab == MainTab.GARAGE && criticalCount > 0) {
+                                    if (badgeCount > 0) {
                                         BadgedBox(
                                             badge = {
                                                 Badge(containerColor = StatusCritical) {
-                                                    Text(criticalCount.toString())
+                                                    Text(badgeCount.toString())
                                                 }
                                             }
                                         ) {
@@ -212,106 +243,125 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                     }
                 }
 
-                Box(
+                Column(
                     modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     val contentModifier = Modifier.widthIn(max = 720.dp)
-                    when (uiState.activeTab) {
-                        MainTab.TUNE -> TuneScreen(
-                            uiState = uiState,
-                            onSelectSubTab = viewModel::selectTuneSubTab,
-                            onSelectPlatform = viewModel::selectPlatform,
-                            onSelectModelYear = viewModel::selectModelYear,
-                            onUpdateConfig = viewModel::updateConfig,
-                            onResetStock = viewModel::resetToStock,
-                            onToggleEcuEnabled = viewModel::toggleEcuEnabled,
-                            onSelectEcuLoadStrategy = viewModel::selectEcuLoadStrategy,
-                            onUpdateEcuCell = viewModel::updateEcuCell,
-                            onToggleEcuCellLock = viewModel::toggleEcuCellLock,
-                            onClearAllEcuLocks = viewModel::clearAllEcuLocks,
-                            onUndoEcu = viewModel::undoEcu,
-                            onRedoEcu = viewModel::redoEcu,
-                            onAutoTuneEcu = viewModel::autoTuneEcu,
-                            onSmoothEcuMap = viewModel::smoothEcuMap,
-                            onTrimEcuMap = viewModel::trimEcuMap,
-                            onResetEcuMap = viewModel::resetEcuMap,
-                            onUpdateEcuCalibration = { transform -> viewModel.updateEcuCalibration(transform = transform) },
-                            onBuildEcuCsv = viewModel::buildEcuCsv,
-                            onImportEcuCsv = viewModel::importEcuCsv,
-                            onSelectDiagnosticTransport = viewModel::selectDiagnosticTransport,
-                            onScanDiagnosticDevices = viewModel::scanDiagnosticDevices,
-                            onConnectDiagnosticDevice = viewModel::connectDiagnosticDevice,
-                            onDisconnectDiagnostic = viewModel::disconnectDiagnostic,
-                            onToggleObdPolling = viewModel::toggleObdPolling,
-                            onReadDtcCodes = viewModel::readDtcCodes,
-                            onClearDtcCodes = viewModel::clearDtcCodes,
-                            onSendHondaKlineInit = viewModel::sendHondaKlineInit,
-                            onToggleLogRecording = viewModel::toggleLogRecording,
-                            onClearRecordedLog = viewModel::clearRecordedLog,
-                            onBuildDatalogCsv = viewModel::buildDatalogCsv,
-                            onLoadReplayCsv = viewModel::loadReplayCsv,
-                            onSeekReplayIndex = viewModel::seekReplayIndex,
-                            onToggleReplayPlayback = viewModel::toggleReplayPlayback,
-                            onStartTpsSweep = viewModel::startTpsSweep,
-                            onStopTpsSweep = viewModel::stopTpsSweep,
-                            onResetTpsSweep = viewModel::resetTpsSweep,
-                            onStartBatteryTest = viewModel::startBatteryTest,
-                            onStopBatteryTest = viewModel::stopBatteryTest,
-                            onResetBatteryTest = viewModel::resetBatteryTest,
-                            onReadFreezeFrame = viewModel::readFreezeFrame,
-                            onBuildDiagnosticReport = viewModel::buildShareableDiagnosticReport,
-                            onRunAiFaultDiagnosis = viewModel::runAiFaultDiagnosis,
-                            onNotify = viewModel::notifyMessage,
-                            onGoToParts = { viewModel.selectTab(MainTab.PARTS) },
-                            onGoToDyno = { viewModel.selectTab(MainTab.DYNO) },
-                            onGoToRisks = { viewModel.selectTab(MainTab.GARAGE) },
-                            modifier = contentModifier
-                        )
-                        MainTab.PARTS -> PartsScreen(
-                            uiState = uiState,
-                            onSelectPlatformId = viewModel::selectPlatformById,
-                            onSelectModelYear = viewModel::selectModelYear,
-                            onApplyPart = viewModel::applyCatalogPart,
-                            onCopyPartCode = viewModel::notifyCopiedPartCode,
-                            modifier = contentModifier
-                        )
-                        MainTab.ASSEMBLY -> AssemblyScreen(
-                            uiState = uiState,
-                            onTogglePart = viewModel::toggleAssemblyPart,
-                            onMarkAll = viewModel::markAllAssembled,
-                            onClearAll = viewModel::clearAssemblyChecklist,
-                            onGoToDyno = { viewModel.selectTab(MainTab.DYNO) },
-                            modifier = contentModifier
-                        )
-                        MainTab.DYNO -> DynoScreen(
-                            uiState = uiState,
-                            onSelectTestMode = viewModel::selectTestMode,
-                            onStartDyno = viewModel::startDynoRun,
-                            onStopDyno = viewModel::stopDynoRun,
-                            onStartSpeed = viewModel::startSpeedRun,
-                            onStopSpeed = viewModel::stopSpeedRun,
-                            onUpdateSpeedConditions = viewModel::updateSpeedConditions,
-                            onStartRealGps = viewModel::startRealGps,
-                            onStopRealGps = viewModel::stopRealGps,
-                            onArmRealGps = viewModel::armRealGpsLaunch,
-                            onBuildGpsCsv = viewModel::buildRealGpsCsv,
-                            onNotify = viewModel::notifyMessage,
-                            onGoToRisks = { viewModel.selectTab(MainTab.GARAGE) },
-                            modifier = contentModifier
-                        )
-                        MainTab.GARAGE -> GarageScreen(
-                            uiState = uiState,
-                            savedBuilds = savedBuilds,
-                            presets = viewModel.presets,
-                            onApplyAutoFix = viewModel::applyAutoFix,
-                            onSaveBuild = viewModel::saveCurrentBuild,
-                            onLoadPreset = viewModel::loadPreset,
-                            onLoadSavedBuild = viewModel::loadSavedBuild,
-                            onDeleteSavedBuild = viewModel::deleteBuild,
-                            onNotify = viewModel::notifyMessage,
-                            modifier = contentModifier
-                        )
+                    BikeSelectorTopBar(
+                        title = screenTitle,
+                        platform = platform,
+                        connectionState = uiState.liveDiagnostic.connectionState,
+                        onObdStatusClick = {
+                            viewModel.selectTab(MainTab.DIAG)
+                            viewModel.selectDiagSubTab(DiagSubTab.LIVE)
+                        },
+                        onSelectPlatform = viewModel::selectPlatform,
+                        onSelectModelYear = viewModel::selectModelYear,
+                        modifier = contentModifier
+                    )
+
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        when (uiState.activeTab) {
+                            MainTab.DIAG -> DiagScreen(
+                                bikeName = platform.name,
+                                yearLabel = platform.yearLabel,
+                                platformId = platform.id,
+                                subTab = uiState.diagSubTab,
+                                session = uiState.liveDiagnostic,
+                                onSelectSubTab = viewModel::selectDiagSubTab,
+                                onSelectTransport = viewModel::selectDiagnosticTransport,
+                                onScanDevices = viewModel::scanDiagnosticDevices,
+                                onConnectDevice = viewModel::connectDiagnosticDevice,
+                                onDisconnect = viewModel::disconnectDiagnostic,
+                                onTogglePolling = viewModel::toggleObdPolling,
+                                onReadDtc = viewModel::readDtcCodes,
+                                onClearDtc = viewModel::clearDtcCodes,
+                                onSendHondaInit = viewModel::sendHondaKlineInit,
+                                onToggleLogRecording = viewModel::toggleLogRecording,
+                                onClearRecordedLog = viewModel::clearRecordedLog,
+                                onBuildDatalogCsv = viewModel::buildDatalogCsv,
+                                onLoadReplayCsv = viewModel::loadReplayCsv,
+                                onSeekReplay = viewModel::seekReplayIndex,
+                                onToggleReplayPlay = viewModel::toggleReplayPlayback,
+                                onStartTpsSweep = viewModel::startTpsSweep,
+                                onStopTpsSweep = viewModel::stopTpsSweep,
+                                onResetTpsSweep = viewModel::resetTpsSweep,
+                                onStartBatteryTest = viewModel::startBatteryTest,
+                                onStopBatteryTest = viewModel::stopBatteryTest,
+                                onResetBatteryTest = viewModel::resetBatteryTest,
+                                onReadFreezeFrame = viewModel::readFreezeFrame,
+                                onBuildDiagnosticReport = viewModel::buildShareableDiagnosticReport,
+                                onNotify = viewModel::notifyMessage,
+                                modifier = contentModifier
+                            )
+
+                            MainTab.XRAY -> XrayScreen(
+                                bikeName = platform.name,
+                                yearLabel = platform.yearLabel,
+                                session = uiState.liveDiagnostic,
+                                aiState = uiState.aiFaultState,
+                                onRunDiagnosis = viewModel::runAiFaultDiagnosis,
+                                modifier = contentModifier
+                            )
+
+                            MainTab.TUNE -> TuneScreen(
+                                uiState = uiState,
+                                onSelectSubTab = viewModel::selectTuneSubTab,
+                                onSelectPlatformId = viewModel::selectPlatformById,
+                                onSelectModelYear = viewModel::selectModelYear,
+                                onUpdateConfig = viewModel::updateConfig,
+                                onResetStock = viewModel::resetToStock,
+                                onApplyPart = viewModel::applyCatalogPart,
+                                onCopyPartCode = viewModel::notifyCopiedPartCode,
+                                onToggleAssemblyPart = viewModel::toggleAssemblyPart,
+                                onMarkAllAssembled = viewModel::markAllAssembled,
+                                onClearAssembly = viewModel::clearAssemblyChecklist,
+                                onGoToDyno = { viewModel.selectTab(MainTab.DYNO) },
+                                onGoToRisks = {
+                                    viewModel.selectTab(MainTab.CARE)
+                                    viewModel.selectCareSubTab(CareSubTab.GARAGE)
+                                },
+                                modifier = contentModifier
+                            )
+
+                            MainTab.DYNO -> DynoScreen(
+                                uiState = uiState,
+                                onSelectTestMode = viewModel::selectTestMode,
+                                onStartDyno = viewModel::startDynoRun,
+                                onStopDyno = viewModel::stopDynoRun,
+                                onStartSpeed = viewModel::startSpeedRun,
+                                onStopSpeed = viewModel::stopSpeedRun,
+                                onUpdateSpeedConditions = viewModel::updateSpeedConditions,
+                                onStartRealGps = viewModel::startRealGps,
+                                onStopRealGps = viewModel::stopRealGps,
+                                onArmRealGps = viewModel::armRealGpsLaunch,
+                                onBuildGpsCsv = viewModel::buildRealGpsCsv,
+                                onNotify = viewModel::notifyMessage,
+                                onGoToRisks = {
+                                    viewModel.selectTab(MainTab.CARE)
+                                    viewModel.selectCareSubTab(CareSubTab.GARAGE)
+                                },
+                                modifier = contentModifier
+                            )
+
+                            MainTab.CARE -> CareScreen(
+                                uiState = uiState,
+                                savedBuilds = savedBuilds,
+                                presets = viewModel.presets,
+                                onSelectSubTab = viewModel::selectCareSubTab,
+                                onApplyAutoFix = viewModel::applyAutoFix,
+                                onSaveBuild = viewModel::saveCurrentBuild,
+                                onLoadPreset = viewModel::loadPreset,
+                                onLoadSavedBuild = viewModel::loadSavedBuild,
+                                onDeleteSavedBuild = viewModel::deleteBuild,
+                                onNotify = viewModel::notifyMessage,
+                                modifier = contentModifier
+                            )
+                        }
                     }
                 }
             }

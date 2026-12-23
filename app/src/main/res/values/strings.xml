@@ -3,11 +3,11 @@
     <string name="tagline">สตูดิโอจำลองและปรับแต่งเครื่องยนต์</string>
 
     <!-- Bottom navigation -->
-    <string name="nav_tune">จูนเครื่อง</string>
-    <string name="nav_parts">อะไหล่</string>
-    <string name="nav_assembly">ประกอบ</string>
-    <string name="nav_dyno">ไดโน</string>
-    <string name="nav_garage">ความเสี่ยง</string>
+    <string name="nav_diag">ตรวจรถ</string>
+    <string name="nav_xray">X-Ray AI</string>
+    <string name="nav_tune">จูน/สเปก</string>
+    <string name="nav_dyno">ไดโน/GPS</string>
+    <string name="nav_care">ดูแลรถ</string>
 
     <!-- General -->
     <string name="cd_engine_hero">ภาพตัดขวางเครื่องยนต์มอเตอร์ไซค์สมรรถนะสูง</string>

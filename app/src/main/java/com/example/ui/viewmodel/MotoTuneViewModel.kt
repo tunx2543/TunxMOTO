@@ -44,18 +44,29 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 enum class MainTab {
+    DIAG,
+    XRAY,
     TUNE,
-    PARTS,
-    ASSEMBLY,
     DYNO,
-    GARAGE
+    CARE
+}
+
+enum class DiagSubTab {
+    LIVE,
+    CHECKS,
+    TOOLS
 }
 
 enum class TuneSubTab {
     ENGINE,
-    LIVE_OBD,
-    XRAY_DIAG,
-    SERVICE_LOG
+    PARTS,
+    ASSEMBLY
+}
+
+enum class CareSubTab {
+    SERVICE,
+    FUEL,
+    GARAGE
 }
 
 enum class TestMode {
@@ -89,8 +100,10 @@ data class SpeedLiveState(
 )
 
 data class MotoTuneUiState(
-    val activeTab: MainTab = MainTab.TUNE,
+    val activeTab: MainTab = MainTab.DIAG,
+    val diagSubTab: DiagSubTab = DiagSubTab.LIVE,
     val tuneSubTab: TuneSubTab = TuneSubTab.ENGINE,
+    val careSubTab: CareSubTab = CareSubTab.SERVICE,
     val testMode: TestMode = TestMode.DYNO,
     val config: EngineConfig = EnginePlatforms.stockConfigFor(EnginePlatforms.WAVE_125),
     val ecuBaseline: EcuCalibration = EcuMapEngine.defaultCalibration(
@@ -162,8 +175,16 @@ class MotoTuneViewModel(
         _uiState.update { it.copy(activeTab = tab) }
     }
 
+    fun selectDiagSubTab(subTab: DiagSubTab) {
+        _uiState.update { it.copy(diagSubTab = subTab) }
+    }
+
     fun selectTuneSubTab(subTab: TuneSubTab) {
         _uiState.update { it.copy(tuneSubTab = subTab) }
+    }
+
+    fun selectCareSubTab(subTab: CareSubTab) {
+        _uiState.update { it.copy(careSubTab = subTab) }
     }
 
     fun selectTestMode(mode: TestMode) {
