@@ -28,7 +28,9 @@ import com.example.hardware.HardwareDeviceItem
 import com.example.hardware.LiveDiagnosticClient
 import com.example.hardware.LiveTelemetry
 import com.example.hardware.ObdProtocols
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -158,7 +160,10 @@ class MotoTuneViewModel(
 
     val presets: List<TuningPreset> = repository.presets
 
-    private val _snackbarMessage = MutableSharedFlow<String>()
+    private val _snackbarMessage = MutableSharedFlow<String>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
 
     private var dynoJob: Job? = null
@@ -573,7 +578,19 @@ class MotoTuneViewModel(
             val res = if (device.transport == ConnectionTransport.USB_OTG_FTDI) {
                 client.connectUsb(device, logAppender)
             } else {
-                val mac = device.macAddress ?: return@launch
+                val mac = device.macAddress
+                if (mac.isNullOrBlank()) {
+                    _uiState.update {
+                        it.copy(
+                            liveDiagnostic = it.liveDiagnostic.copy(
+                                connectionState = ConnectionState.ERROR,
+                                statusMessage = "ไม่พบที่อยู่ MAC ของอุปกรณ์ Bluetooth กรุณาสแกนใหม่"
+                            )
+                        )
+                    }
+                    emitMessage("ไม่พบที่อยู่ MAC ของอุปกรณ์ Bluetooth กรุณาสแกนใหม่")
+                    return@launch
+                }
                 client.connectBluetooth(mac, logAppender)
             }
             res.onSuccess {
@@ -647,7 +664,10 @@ class MotoTuneViewModel(
     }
 
     fun toggleObdPolling() {
-        val client = diagnosticClient ?: return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
         if (_uiState.value.liveDiagnostic.isPolling) {
             obdPollJob?.cancel()
             obdPollJob = null
@@ -702,8 +722,23 @@ class MotoTuneViewModel(
                         p
                     }
                 }
-                val raw = client.queryMode01(pid)
-                if (raw.isNotBlank()) {
+                val raw = try {
+                    client.queryMode01(pid)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleObdFailure(e)
+                    break
+                }
+                if (ObdProtocols.isElmErrorResponse(raw)) {
+                    _uiState.update { s ->
+                        s.copy(
+                            liveDiagnostic = s.liveDiagnostic.copy(
+                                protocolLog = (s.liveDiagnostic.protocolLog + "PID $pid ← $raw").takeLast(12)
+                            )
+                        )
+                    }
+                } else if (raw.isNotBlank()) {
                     _uiState.update { s ->
                         val stoichAfr = s.config.fuelType.stoichAfr
                         val parsedTel = ObdProtocols.applyMode01Response(
@@ -880,22 +915,31 @@ class MotoTuneViewModel(
     }
 
     fun readFreezeFrame() {
-        val client = diagnosticClient ?: return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
         if (!client.isConnected()) {
             emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่าน Freeze Frame")
             return
         }
         viewModelScope.launch {
-            val ff = client.readFreezeFrame()
-            _uiState.update { s ->
-                s.copy(
-                    liveDiagnostic = s.liveDiagnostic.copy(
-                        freezeFrame = ff,
-                        protocolLog = (s.liveDiagnostic.protocolLog + "Mode 02 → ${if (ff.hasAnyData) "OK" else "No Data"}").takeLast(12)
+            try {
+                val ff = client.readFreezeFrame()
+                _uiState.update { s ->
+                    s.copy(
+                        liveDiagnostic = s.liveDiagnostic.copy(
+                            freezeFrame = ff,
+                            protocolLog = (s.liveDiagnostic.protocolLog + "Mode 02 → ${if (ff.hasAnyData) "OK" else "No Data"}").takeLast(12)
+                        )
                     )
-                )
+                }
+                emitMessage(if (ff.hasAnyData) "อ่านข้อมูล Freeze Frame สำเร็จ" else "ไม่พบข้อมูล Freeze Frame ในกล่อง ECU")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleObdFailure(e)
             }
-            emitMessage(if (ff.hasAnyData) "อ่านข้อมูล Freeze Frame สำเร็จ" else "ไม่พบข้อมูล Freeze Frame ในกล่อง ECU")
         }
     }
 
@@ -945,8 +989,16 @@ class MotoTuneViewModel(
             _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isRecordingLog = false)) }
             emitMessage("หยุดบันทึก Log แล้ว (${current.recordedFrames.size} เฟรม)")
         } else {
+            val client = diagnosticClient
+            if (client == null || !client.isConnected()) {
+                emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนเริ่มอัด Log")
+                return
+            }
             recordStartMs = System.currentTimeMillis()
             _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isRecordingLog = true)) }
+            if (!current.isPolling) {
+                toggleObdPolling()
+            }
             emitMessage("เริ่มบันทึกค่าจริงลง Datalogger แล้ว")
         }
     }
@@ -1008,19 +1060,31 @@ class MotoTuneViewModel(
     }
 
     fun readDtcCodes() {
-        val client = diagnosticClient ?: return
-        if (!client.isConnected()) return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่านโค้ดเสีย")
+            return
+        }
         viewModelScope.launch {
-            val codes = client.readDtcCodes()
-            _uiState.update { s ->
-                s.copy(
-                    liveDiagnostic = s.liveDiagnostic.copy(
-                        dtcCodes = codes,
-                        protocolLog = (s.liveDiagnostic.protocolLog + "DTC Read → ${codes.size} code(s)").takeLast(12)
+            try {
+                val codes = client.readDtcCodes()
+                _uiState.update { s ->
+                    s.copy(
+                        liveDiagnostic = s.liveDiagnostic.copy(
+                            dtcCodes = codes,
+                            protocolLog = (s.liveDiagnostic.protocolLog + "DTC Read → ${codes.size} code(s)").takeLast(12)
+                        )
                     )
-                )
+                }
+                emitMessage(if (codes.isEmpty()) "ไม่พบโค้ดผิดปกติ (0 DTC)" else "พบโค้ดผิดปกติ ${codes.size} รายการ")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleObdFailure(e)
             }
-            emitMessage(if (codes.isEmpty()) "ไม่พบโค้ดผิดปกติ (0 DTC)" else "พบโค้ดผิดปกติ ${codes.size} รายการ")
         }
     }
 
@@ -1029,116 +1093,164 @@ class MotoTuneViewModel(
             emitMessage("Safety Gate บล็อกคำสั่งลบโค้ด — กรุณาตรวจไฟแบตและความร้อนเครื่องก่อน")
             return
         }
-        val client = diagnosticClient ?: return
-        if (!client.isConnected()) return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนลบโค้ดเสีย")
+            return
+        }
         viewModelScope.launch {
-            client.clearDtcCodes().onSuccess { raw ->
-                _uiState.update { s ->
-                    s.copy(
-                        liveDiagnostic = s.liveDiagnostic.copy(
-                            dtcCodes = emptyList(),
-                            pendingDtcCodes = emptyList(),
-                            protocolLog = (s.liveDiagnostic.protocolLog + "DTC Clear ← $raw").takeLast(12)
+            try {
+                client.clearDtcCodes().onSuccess { raw ->
+                    _uiState.update { s ->
+                        s.copy(
+                            liveDiagnostic = s.liveDiagnostic.copy(
+                                dtcCodes = emptyList(),
+                                pendingDtcCodes = emptyList(),
+                                protocolLog = (s.liveDiagnostic.protocolLog + "DTC Clear ← $raw").takeLast(12)
+                            )
                         )
-                    )
+                    }
+                    emitMessage("ส่งคำสั่งลบโค้ดเสีย (Mode 04) แล้ว (โค้ด Permanent 0A จะหายหลังวิ่งครบเงื่อนไข ECU)")
+                }.onFailure { err ->
+                    handleObdFailure(err)
                 }
-                emitMessage("ส่งคำสั่งลบโค้ดเสีย (Mode 04) แล้ว (โค้ด Permanent 0A จะหายหลังวิ่งครบเงื่อนไข ECU)")
-            }.onFailure { err ->
-                emitMessage(err.message ?: "ลบโค้ดไม่สำเร็จ")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleObdFailure(e)
             }
         }
     }
 
     fun scanSupportedPids() {
-        val client = diagnosticClient ?: return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
         if (!client.isConnected()) {
             emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนสแกน PID ที่รองรับ")
             return
         }
         viewModelScope.launch {
-            val found = client.detectSupportedPids()
-            _uiState.update { s ->
-                s.copy(
-                    liveDiagnostic = s.liveDiagnostic.copy(
-                        supportedPids = found,
-                        pidsDetected = true,
-                        protocolLog = (s.liveDiagnostic.protocolLog + "PID Scan (0100/20/40) → ${found.size} PID").takeLast(12)
+            try {
+                val found = client.detectSupportedPids()
+                _uiState.update { s ->
+                    s.copy(
+                        liveDiagnostic = s.liveDiagnostic.copy(
+                            supportedPids = found,
+                            pidsDetected = true,
+                            protocolLog = (s.liveDiagnostic.protocolLog + "PID Scan (0100/20/40) → ${found.size} PID").takeLast(12)
+                        )
                     )
+                }
+                emitMessage(
+                    if (found.isEmpty()) "กล่อง ECU ไม่ตอบกลับรายการ PID ที่รองรับ"
+                    else "สแกนพบ PID ที่รถรองรับ ${found.size} รายการ"
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleObdFailure(e)
             }
-            emitMessage(
-                if (found.isEmpty()) "กล่อง ECU ไม่ตอบกลับรายการ PID ที่รองรับ"
-                else "สแกนพบ PID ที่รถรองรับ ${found.size} รายการ"
-            )
         }
     }
 
     fun readExtendedDtcs() {
-        val client = diagnosticClient ?: return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
         if (!client.isConnected()) {
             emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่านโค้ด 07 / 0A")
             return
         }
         viewModelScope.launch {
-            val confirmed = client.readDtcCodes()
-            val pending = client.readPendingDtcCodes()
-            val permanent = client.readPermanentDtcCodes()
-            _uiState.update { s ->
-                s.copy(
-                    liveDiagnostic = s.liveDiagnostic.copy(
-                        dtcCodes = confirmed,
-                        pendingDtcCodes = pending,
-                        permanentDtcCodes = permanent,
-                        protocolLog = (s.liveDiagnostic.protocolLog +
-                            "DTC 03/07/0A → ${confirmed.size}/${pending.size}/${permanent.size}").takeLast(12)
+            try {
+                val confirmed = client.readDtcCodes()
+                val pending = client.readPendingDtcCodes()
+                val permanent = client.readPermanentDtcCodes()
+                _uiState.update { s ->
+                    s.copy(
+                        liveDiagnostic = s.liveDiagnostic.copy(
+                            dtcCodes = confirmed,
+                            pendingDtcCodes = pending,
+                            permanentDtcCodes = permanent,
+                            protocolLog = (s.liveDiagnostic.protocolLog +
+                                "DTC 03/07/0A → ${confirmed.size}/${pending.size}/${permanent.size}").takeLast(12)
+                        )
                     )
-                )
+                }
+                emitMessage("อ่านโค้ดครบ: ปัจจุบัน ${confirmed.size} · Pending ${pending.size} · Permanent ${permanent.size}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleObdFailure(e)
             }
-            emitMessage("อ่านโค้ดครบ: ปัจจุบัน ${confirmed.size} · Pending ${pending.size} · Permanent ${permanent.size}")
         }
     }
 
     fun readReadinessInfo() {
-        val client = diagnosticClient ?: return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
         if (!client.isConnected()) {
             emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่านสถานะเช็ครถมือสอง")
             return
         }
         viewModelScope.launch {
-            val info = client.readReadinessInfo()
-            _uiState.update { s ->
-                s.copy(
-                    liveDiagnostic = s.liveDiagnostic.copy(
-                        readiness = info,
-                        protocolLog = (s.liveDiagnostic.protocolLog + "Readiness 0101/0131 → ${info.verdictTh}").takeLast(12)
+            try {
+                val info = client.readReadinessInfo()
+                _uiState.update { s ->
+                    s.copy(
+                        liveDiagnostic = s.liveDiagnostic.copy(
+                            readiness = info,
+                            protocolLog = (s.liveDiagnostic.protocolLog + "Readiness 0101/0131 → ${info.verdictTh}").takeLast(12)
+                        )
                     )
-                )
+                }
+                emitMessage("เช็ครถมือสอง: ${info.verdictTh}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleObdFailure(e)
             }
-            emitMessage("เช็ครถมือสอง: ${info.verdictTh}")
         }
     }
 
     fun readVehicleInfo() {
-        val client = diagnosticClient ?: return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
         if (!client.isConnected()) {
             emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่านข้อมูลกล่อง ECU")
             return
         }
         viewModelScope.launch {
-            val info = client.readVehicleInfo()
-            _uiState.update { s ->
-                s.copy(
-                    liveDiagnostic = s.liveDiagnostic.copy(
-                        vehicleInfo = info,
-                        protocolLog = (s.liveDiagnostic.protocolLog +
-                            "Mode 09 → VIN:${info.vin ?: "—"} CalID:${info.calibrationId ?: "—"}").takeLast(12)
+            try {
+                val info = client.readVehicleInfo()
+                _uiState.update { s ->
+                    s.copy(
+                        liveDiagnostic = s.liveDiagnostic.copy(
+                            vehicleInfo = info,
+                            protocolLog = (s.liveDiagnostic.protocolLog +
+                                "Mode 09 → VIN:${info.vin ?: "—"} CalID:${info.calibrationId ?: "—"}").takeLast(12)
+                        )
                     )
+                }
+                emitMessage(
+                    if (info.hasData) "อ่านข้อมูลกล่อง ECU (Mode 09) สำเร็จ"
+                    else "กล่อง ECU รุ่นนี้ไม่ส่งค่า VIN / Cal ID ผ่าน Mode 09"
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleObdFailure(e)
             }
-            emitMessage(
-                if (info.hasData) "อ่านข้อมูลกล่อง ECU (Mode 09) สำเร็จ"
-                else "กล่อง ECU รุ่นนี้ไม่ส่งค่า VIN / Cal ID ผ่าน Mode 09"
-            )
         }
     }
 
@@ -1178,7 +1290,14 @@ class MotoTuneViewModel(
             emitMessage("Safety Gate บล็อกคำสั่ง Init — กรุณาตรวจไฟแบตและความร้อนเครื่องก่อน")
             return
         }
-        val client = diagnosticClient ?: return
+        val client = diagnosticClient ?: run {
+            emitMessage("ไม่พบโมดูลสื่อสารฮาร์ดแวร์")
+            return
+        }
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเสียบสาย USB-OTG FTDI และเชื่อมต่อก่อนส่งคำสั่ง K-Line")
+            return
+        }
         viewModelScope.launch {
             val res = client.sendHondaKlineInit { line ->
                 _uiState.update { s ->
@@ -1186,8 +1305,38 @@ class MotoTuneViewModel(
                 }
             }
             res.onSuccess { msg -> emitMessage("K-Line: $msg") }
-                .onFailure { err -> emitMessage(err.message ?: "ส่งคำสั่ง K-Line ไม่สำเร็จ") }
+                .onFailure { err -> handleObdFailure(err) }
         }
+    }
+
+    private fun handleObdFailure(err: Throwable) {
+        val msg = err.message ?: "สื่อสารกับอแดปเตอร์ OBD2 ไม่สำเร็จ"
+        val stillConnected = diagnosticClient?.isConnected() == true
+        if (!stillConnected) {
+            obdPollJob?.cancel()
+            obdPollJob = null
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        connectionState = ConnectionState.ERROR,
+                        connectedDeviceName = null,
+                        isPolling = false,
+                        isRecordingLog = false,
+                        statusMessage = msg,
+                        protocolLog = (s.liveDiagnostic.protocolLog + "ERR ← $msg").takeLast(12)
+                    )
+                )
+            }
+        } else {
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        protocolLog = (s.liveDiagnostic.protocolLog + "ERR ← $msg").takeLast(12)
+                    )
+                )
+            }
+        }
+        emitMessage(msg)
     }
 
     // --- Existing Speed / Build / Dyno Logic ---
@@ -1328,14 +1477,14 @@ class MotoTuneViewModel(
         viewModelScope.launch {
             repository.saveBuild(entity)
             _uiState.update { it.copy(activeBuildLabel = cleanName) }
-            _snackbarMessage.emit("บันทึกสเปก \"$cleanName\" ลงอู่เรียบร้อย")
+            emitMessage("บันทึกสเปก \"$cleanName\" ลงอู่เรียบร้อย")
         }
     }
 
     fun deleteBuild(id: Int) {
         viewModelScope.launch {
             repository.deleteBuild(id)
-            _snackbarMessage.emit("ลบสเปกออกจากอู่แล้ว")
+            emitMessage("ลบสเปกออกจากอู่แล้ว")
         }
     }
 
@@ -1399,9 +1548,9 @@ class MotoTuneViewModel(
             }
 
             if (alertMsg != null) {
-                _snackbarMessage.emit("ทดสอบไดโนเสร็จสิ้น — พบจุดเตือน: $alertMsg")
+                emitMessage("ทดสอบไดโนเสร็จสิ้น — พบจุดเตือน: $alertMsg")
             } else {
-                _snackbarMessage.emit("ทดสอบไดโนผ่านฉลุย! พีค ${String.format("%.1f", sim.peakHp)} HP")
+                emitMessage("ทดสอบไดโนผ่านฉลุย! พีค ${String.format("%.1f", sim.peakHp)} HP")
             }
         }
     }
@@ -1461,7 +1610,7 @@ class MotoTuneViewModel(
                     )
                 )
             }
-            _snackbarMessage.emit(
+            emitMessage(
                 "จบการเทสความเร็ว! ท็อปสปีด ${String.format("%.1f", result.topSpeedKmh)} km/h · 400ม. ${String.format("%.2f", result.time400mSec)}s"
             )
         }
@@ -1493,9 +1642,7 @@ class MotoTuneViewModel(
     }
 
     private fun emitMessage(msg: String) {
-        viewModelScope.launch {
-            _snackbarMessage.emit(msg)
-        }
+        _snackbarMessage.tryEmit(msg)
     }
 
     // --- Real Road GPS Speed & Drag Tracker ---

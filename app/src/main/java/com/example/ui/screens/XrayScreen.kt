@@ -20,6 +20,7 @@ fun XrayScreen(
     session: DiagnosticSessionState,
     aiState: AiFaultUiState,
     onRunDiagnosis: (selectedSymptoms: List<String>, customNote: String) -> Unit,
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -33,7 +34,8 @@ fun XrayScreen(
                 yearLabel = yearLabel,
                 session = session,
                 aiState = aiState,
-                onRunDiagnosis = onRunDiagnosis
+                onRunDiagnosis = onRunDiagnosis,
+                onNotify = onNotify
             )
         }
     }

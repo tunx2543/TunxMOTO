@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.FuelEconomyCalculator
 import com.example.data.FuelLogEntry
+import com.example.data.LogStreamState
 import com.example.data.MaintenancePresets
 import com.example.data.MaintenanceRepository
 import com.example.data.ServiceLogEntry
@@ -68,6 +69,7 @@ import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.RacingOrange
 import com.example.ui.theme.RacingOrangeContainer
 import com.example.ui.theme.StatusCritical
+import com.example.ui.theme.StatusCriticalBg
 import com.example.ui.theme.StatusSafe
 import com.example.ui.theme.StatusWarning
 import com.example.ui.theme.TelemetryCyan
@@ -144,11 +146,16 @@ fun ServiceAndFuelLogSection(
         return
     }
 
-    key(user.uid) {
-        val serviceLogs by remember(user.uid) { repository.observeServiceLogs(user.uid) }
-            .collectAsState(initial = emptyList())
-        val fuelLogs by remember(user.uid) { repository.observeFuelLogs(user.uid) }
-            .collectAsState(initial = emptyList())
+    var retryKey by remember { mutableStateOf(0) }
+    key(user.uid, retryKey) {
+        val serviceState by remember(user.uid, retryKey) { repository.observeServiceLogs(user.uid) }
+            .collectAsState(initial = LogStreamState(isLoading = true))
+        val fuelState by remember(user.uid, retryKey) { repository.observeFuelLogs(user.uid) }
+            .collectAsState(initial = LogStreamState(isLoading = true))
+        val serviceLogs = serviceState.items
+        val fuelLogs = fuelState.items
+        val streamError = serviceState.errorMessage ?: fuelState.errorMessage
+        val isLoading = serviceState.isLoading || fuelState.isLoading
         val fuelSummary = remember(fuelLogs) { FuelEconomyCalculator.summarize(fuelLogs) }
         val latestOdometer = remember(serviceLogs, fuelLogs) {
             maxOf(
@@ -222,6 +229,40 @@ fun ServiceAndFuelLogSection(
                             Icon(Icons.Rounded.LocalGasStation, contentDescription = null, tint = if (logTab == "fuel") RacingOrange else TextSecondary, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("เติมน้ำมัน (${fuelLogs.size})", color = if (logTab == "fuel") RacingOrange else TextSecondary, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+
+            if (isLoading && streamError == null) {
+                LinearProgressIndicator(
+                    color = RacingOrange,
+                    trackColor = ChassisSurfaceHigh,
+                    modifier = Modifier.fillMaxWidth().height(3.dp)
+                )
+            }
+            if (streamError != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("log_stream_error_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = StatusCriticalBg,
+                    border = BorderStroke(1.dp, StatusCritical.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("โหลดข้อมูลจากคลาวด์ไม่สำเร็จ", style = MaterialTheme.typography.labelLarge, color = StatusCritical)
+                            Text(streamError, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { retryKey++ },
+                            modifier = Modifier.height(48.dp).testTag("log_retry_btn")
+                        ) {
+                            Text("ลองใหม่")
                         }
                     }
                 }
@@ -332,7 +373,12 @@ private fun ServiceLogEditorCard(
     onAdd: (name: String, category: String, mileageKm: Int, intervalKm: Int, costThb: Double, note: String) -> Unit
 ) {
     var selectedPreset by remember { mutableStateOf(MaintenancePresets.CATEGORIES.first()) }
-    var mileageText by remember(latestOdometer) { mutableStateOf(if (latestOdometer > 0) latestOdometer.toString() else "") }
+    var mileageText by remember { mutableStateOf(if (latestOdometer > 0) latestOdometer.toString() else "") }
+    LaunchedEffect(latestOdometer) {
+        if (mileageText.isBlank() && latestOdometer > 0) {
+            mileageText = latestOdometer.toString()
+        }
+    }
     var intervalText by remember(selectedPreset) { mutableStateOf(selectedPreset.defaultIntervalKm.toString()) }
     var costText by remember(selectedPreset) { mutableStateOf(selectedPreset.typicalCostThb.toString()) }
     var noteText by remember { mutableStateOf("") }
@@ -416,6 +462,13 @@ private fun ServiceLogEditorCard(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("บันทึกรายการซ่อม")
             }
+            if (mileageText.toIntOrNull() == null) {
+                Text(
+                    text = "กรุณากรอกเลขไมล์ปัจจุบันก่อนกดบันทึก",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+            }
         }
     }
 }
@@ -478,7 +531,12 @@ private fun FuelLogEditorCard(
     latestOdometer: Int,
     onAdd: (odo: Int, liters: Double, pricePerLiter: Double, totalThb: Double, fuelType: String, note: String) -> Unit
 ) {
-    var odoText by remember(latestOdometer) { mutableStateOf(if (latestOdometer > 0) latestOdometer.toString() else "") }
+    var odoText by remember { mutableStateOf(if (latestOdometer > 0) latestOdometer.toString() else "") }
+    LaunchedEffect(latestOdometer) {
+        if (odoText.isBlank() && latestOdometer > 0) {
+            odoText = latestOdometer.toString()
+        }
+    }
     var litersText by remember { mutableStateOf("") }
     var totalText by remember { mutableStateOf("") }
     var selectedFuel by remember { mutableStateOf(MaintenancePresets.FUEL_TYPES.first()) }
@@ -555,6 +613,13 @@ private fun FuelLogEditorCard(
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("บันทึกการเติมน้ำมัน")
+            }
+            if (odo == null || liters == null || liters <= 0.0 || total == null) {
+                Text(
+                    text = "กรุณากรอกเลขไมล์ จำนวนลิตร (มากกว่า 0) และยอดเงินที่จ่ายให้ครบ",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
             }
         }
     }

@@ -151,4 +151,55 @@ class ObdAdvancedEngineTest {
         assertTrue(report.contains("Pending Mode 07"))
         assertTrue(report.contains("Permanent Mode 0A"))
     }
+
+    @Test
+    fun parseHexResponse_stripsIsoTpPrefixesLengthHeaderAndElmTokens() {
+        // Error/status responses must never parse into bogus bytes
+        assertTrue(ObdProtocols.parseHexResponse("NO DATA").isEmpty())
+        assertTrue(ObdProtocols.parseHexResponse("SEARCHING...\rUNABLE TO CONNECT\r>").isEmpty())
+        assertTrue(ObdProtocols.parseHexResponse("CAN ERROR\r>").isEmpty())
+        assertTrue(ObdProtocols.isNoDataResponse("SEARCHING... NO DATA >"))
+        assertTrue(ObdProtocols.isElmErrorResponse("UNABLE TO CONNECT"))
+
+        // Multi-frame ISO-TP CAN with odd-length frame byte count "014" and "0:", "1:" prefixes
+        val spaced = ObdProtocols.parseHexResponse("014\r0: 49 02 01 4D 4C 48\r1: 4B 46 31 32 33 34 35\r>")
+        assertEquals(
+            listOf(0x49, 0x02, 0x01, 0x4D, 0x4C, 0x48, 0x4B, 0x46, 0x31, 0x32, 0x33, 0x34, 0x35),
+            spaced
+        )
+        // Compact ATS0 mode with prefixes glued to payload
+        val compact = ObdProtocols.parseHexResponse("014 0:4902014D4C48 1:4B463132333435 >")
+        assertEquals(spaced, compact)
+    }
+
+    @Test
+    fun applyMode01Response_handlesEchoAndSearchingAndIgnoresErrors() {
+        val base = com.example.hardware.LiveTelemetry()
+        val echoed = ObdProtocols.applyMode01Response(base, "SEARCHING...\r010C 41 0C 1A F8\r>")
+        // (0x1A * 256 + 0xF8) / 4 = 6904 / 4 = 1726 RPM
+        assertEquals(1726, echoed.rpm)
+
+        val untouched = ObdProtocols.applyMode01Response(echoed, "NO DATA")
+        assertEquals(1726, untouched.rpm)
+        val untouchedErr = ObdProtocols.applyMode01Response(echoed, "CAN ERROR")
+        assertEquals(1726, untouchedErr.rpm)
+    }
+
+    @Test
+    fun parseMode09Ascii_andDtc_handleMultiFrameAndEcho() {
+        val vinSpaced = ObdProtocols.parseMode09Ascii(
+            "014\r0: 49 02 01 4D 4C 48\r1: 4B 46 31 32 33 34 35\r>",
+            0x02
+        )
+        assertEquals("MLHKF12345", vinSpaced)
+
+        val vinCompact = ObdProtocols.parseMode09Ascii(
+            "014 0:4902014D4C48 1:4B463132333435 >",
+            0x02
+        )
+        assertEquals("MLHKF12345", vinCompact)
+
+        val dtcsWithEcho = ObdProtocols.parseDtcResponse("03\r43 01 71 01 20\r>")
+        assertEquals(listOf("P0171", "P0120"), dtcsWithEcho.map { it.code })
+    }
 }

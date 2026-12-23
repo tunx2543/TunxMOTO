@@ -29,16 +29,74 @@ object ObdProtocols {
         else -> "USB Serial / OBD Adapter"
     }
 
-    /** Cleans ELM327 ASCII responses like "41 0C 1A F8" or "410C1AF8\r>" into byte values. */
+    private val elmStatusTokenRegex = Regex(
+        """\b(NO DATA|UNABLE TO CONNECT|BUS INIT:?|BUS ERROR|CAN ERROR|BUFFER FULL|FB ERROR|DATA ERROR|ACT ALERT|LV RESET|STOPPED|SEARCHING\.{0,3}|ERROR|OK)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val isoTpFramePrefixRegex = Regex("""(?:^|\s)[0-9A-Fa-f]+:""")
+    private val hexTokenRegex = Regex("""^[0-9A-Fa-f]+$""")
+
+    /** Returns true if an ELM327 response is an adapter/bus error rather than ECU data. */
+    fun isElmErrorResponse(raw: String): Boolean {
+        val upper = raw.uppercase()
+        return upper.contains("UNABLE TO CONNECT") ||
+            upper.contains("CAN ERROR") ||
+            upper.contains("BUS ERROR") ||
+            upper.contains("FB ERROR") ||
+            upper.contains("BUFFER FULL") ||
+            upper.contains("DATA ERROR") ||
+            upper.trim() == "ERROR" ||
+            upper.trim() == "?"
+    }
+
+    /** Returns true when ECU explicitly answered NO DATA (not a valid empty DTC list if bus failed). */
+    fun isNoDataResponse(raw: String): Boolean = raw.contains("NO DATA", ignoreCase = true)
+
+    /**
+     * Cleans ELM327 ASCII responses like "41 0C 1A F8", "410C1AF8\r>",
+     * echoed commands "010C 41 0C 1A F8", and ISO-TP multi-frame CAN output
+     * "014\r0:4902014D4C48\r1:4B463132333435" into byte values without nibble shifts.
+     */
     fun parseHexResponse(raw: String): List<Int> {
-        val clean = raw.replace(">", "")
-            .replace("SEARCHING...", "", ignoreCase = true)
-            .replace(Regex("[^0-9A-Fa-f]"), "")
-        if (clean.length < 4) return emptyList()
-        return clean.chunked(2)
-            .mapNotNull { chunk ->
-                if (chunk.length == 2) chunk.toIntOrNull(16) else null
+        val sanitized = raw
+            .replace(">", " ")
+            .replace("?", " ")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .replace(elmStatusTokenRegex, " ")
+            .replace(isoTpFramePrefixRegex, " ")
+            .trim()
+        if (sanitized.isEmpty()) return emptyList()
+
+        val tokens = sanitized.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val result = mutableListOf<Int>()
+        for (token in tokens) {
+            if (!hexTokenRegex.matches(token)) continue
+            // Skip odd-length ISO-TP CAN frame length headers like "014" (length 3)
+            if (token.length < 2 || token.length % 2 != 0) continue
+            for (i in token.indices step 2) {
+                token.substring(i, i + 2).toIntOrNull(16)?.let { result.add(it) }
             }
+        }
+        return if (result.size >= 2) result else emptyList()
+    }
+
+    /** Finds a response frame starting with [responseHeader] (skipping an optional echoed request). */
+    private fun extractFrame(bytes: List<Int>, responseHeader: Int, expectedPid: Int? = null): List<Int>? {
+        val requestHeader = responseHeader - 0x40
+        val startIdx = if (requestHeader in 0x01..0x0F && bytes.size >= 2 && bytes[0] == requestHeader) {
+            if (responseHeader == 0x43 || responseHeader == 0x47 || responseHeader == 0x4A) 1 else 2
+        } else {
+            0
+        }
+        for (i in startIdx until bytes.size) {
+            if (bytes[i] == responseHeader) {
+                if (expectedPid == null || (i + 1 < bytes.size && bytes[i + 1] == expectedPid)) {
+                    return bytes.subList(i, bytes.size)
+                }
+            }
+        }
+        return null
     }
 
     /** Applies an OBD-II Mode 01 response string onto the current LiveTelemetry snapshot. */
@@ -47,8 +105,9 @@ object ObdProtocols {
         raw: String,
         stoichAfr: Float = 14.2f
     ): LiveTelemetry {
-        val bytes = parseHexResponse(raw)
-        if (bytes.size < 3 || bytes[0] != 0x41) return current
+        if (isElmErrorResponse(raw) || isNoDataResponse(raw)) return current
+        val bytes = extractFrame(parseHexResponse(raw), 0x41) ?: return current
+        if (bytes.size < 3) return current
         val pid = bytes[1]
         val now = System.currentTimeMillis()
         return when (pid) {
@@ -116,10 +175,9 @@ object ObdProtocols {
     fun parseDtcResponse(raw: String): List<DtcCode> = parseDtcResponseForMode(raw, 0x43)
 
     fun parseDtcResponseForMode(raw: String, responseHeader: Int): List<DtcCode> {
-        val bytes = parseHexResponse(raw)
-        val headerIdx = bytes.indexOf(responseHeader)
-        if (headerIdx < 0) return emptyList()
-        val data = bytes.drop(headerIdx + 1)
+        if (isElmErrorResponse(raw) || isNoDataResponse(raw)) return emptyList()
+        val frame = extractFrame(parseHexResponse(raw), responseHeader) ?: return emptyList()
+        val data = frame.drop(1)
         val result = mutableListOf<DtcCode>()
         var i = 0
         while (i + 1 < data.size) {
@@ -141,8 +199,9 @@ object ObdProtocols {
 
     /** Decodes Mode 01 supported PID bitmask responses (0100, 0120, 0140) into integer PID IDs. */
     fun parseSupportedPids(raw: String): Set<Int> {
-        val bytes = parseHexResponse(raw)
-        if (bytes.size < 6 || bytes[0] != 0x41) return emptySet()
+        if (isElmErrorResponse(raw) || isNoDataResponse(raw)) return emptySet()
+        val bytes = extractFrame(parseHexResponse(raw), 0x41) ?: return emptySet()
+        if (bytes.size < 6) return emptySet()
         val basePid = bytes[1]
         if (basePid != 0x00 && basePid != 0x20 && basePid != 0x40) return emptySet()
         val supported = mutableSetOf<Int>()
@@ -159,8 +218,9 @@ object ObdProtocols {
 
     /** Decodes Mode 01 PID 01 (Monitor status since DTCs cleared). */
     fun parseReadiness0101(current: ReadinessInfo, raw: String): ReadinessInfo {
-        val bytes = parseHexResponse(raw)
-        if (bytes.size < 6 || bytes[0] != 0x41 || bytes[1] != 0x01) return current
+        if (isElmErrorResponse(raw) || isNoDataResponse(raw)) return current
+        val bytes = extractFrame(parseHexResponse(raw), 0x41, 0x01) ?: return current
+        if (bytes.size < 6) return current
         val a = bytes[2]
         val b = bytes[3]
         val c = bytes[4]
@@ -188,8 +248,9 @@ object ObdProtocols {
 
     /** Decodes Mode 01 PID 21 (distance with MIL on) and PID 31 (distance since DTC cleared). */
     fun applyDistance0121Or0131(current: ReadinessInfo, raw: String): ReadinessInfo {
-        val bytes = parseHexResponse(raw)
-        if (bytes.size < 4 || bytes[0] != 0x41) return current
+        if (isElmErrorResponse(raw) || isNoDataResponse(raw)) return current
+        val bytes = extractFrame(parseHexResponse(raw), 0x41) ?: return current
+        if (bytes.size < 4) return current
         val km = (bytes[2] * 256) + bytes[3]
         return when (bytes[1]) {
             0x21 -> current.copy(distanceWithMilKm = km, checkedAtMs = System.currentTimeMillis())
@@ -200,12 +261,10 @@ object ObdProtocols {
 
     /** Extracts printable ASCII from ELM327 Mode 09 multi-frame responses (e.g., 0902 VIN, 0904 CalID). */
     fun parseMode09Ascii(raw: String, expectedPid: Int): String? {
-        val bytes = parseHexResponse(raw)
-        if (bytes.size < 4) return null
-        val idx = bytes.indices.firstOrNull { i ->
-            i + 1 < bytes.size && bytes[i] == 0x49 && bytes[i + 1] == expectedPid
-        } ?: return null
-        val payload = bytes.drop(idx + 3) // skip 49, pid, frame/count byte
+        if (isElmErrorResponse(raw) || isNoDataResponse(raw)) return null
+        val frame = extractFrame(parseHexResponse(raw), 0x49, expectedPid) ?: return null
+        if (frame.size < 4) return null
+        val payload = frame.drop(3) // skip 49, pid, frame/count byte
         val chars = payload.mapNotNull { b ->
             if (b in 0x20..0x7E) b.toChar() else null
         }.joinToString("").trim()
@@ -221,8 +280,9 @@ object ObdProtocols {
 
     /** Parses an OBD-II Mode 02 Freeze Frame response string onto an existing snapshot. */
     fun applyMode02Response(current: FreezeFrameSnapshot, raw: String): FreezeFrameSnapshot {
-        val bytes = parseHexResponse(raw)
-        if (bytes.size < 4 || bytes[0] != 0x42) return current
+        if (isElmErrorResponse(raw) || isNoDataResponse(raw)) return current
+        val bytes = extractFrame(parseHexResponse(raw), 0x42) ?: return current
+        if (bytes.size < 4) return current
         val pid = bytes[1]
         // Frame byte is bytes[2] (usually 0x00), data starts at bytes[3]
         return when (pid) {

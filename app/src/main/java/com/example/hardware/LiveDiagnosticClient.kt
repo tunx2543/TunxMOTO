@@ -17,7 +17,10 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import com.example.domain.EcuMapEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.UUID
@@ -43,6 +46,7 @@ class LiveDiagnosticClient(private val context: Context) {
     private var usbOutEp: UsbEndpoint? = null
 
     private val sppUuid: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B4375")
+    private val ioMutex = Mutex()
 
     fun scanUsbDevices(): List<HardwareDeviceItem> {
         val manager = usbManager ?: return emptyList()
@@ -262,31 +266,35 @@ class LiveDiagnosticClient(private val context: Context) {
 
     suspend fun sendHondaKlineInit(onLog: (String) -> Unit): Result<String> =
         withContext(Dispatchers.IO) {
-            val conn = usbConnection
-            val outEp = usbOutEp
-            val inEp = usbInEp
-            if (conn == null || outEp == null || inEp == null) {
-                return@withContext Result.failure(
-                    IllegalStateException("กรุณาเชื่อมต่อสาย USB-OTG FTDI ก่อนส่งคำสั่ง K-Line")
-                )
-            }
-            runCatching {
-                val wakeBytes = ObdProtocols.HONDA_WAKEUP_CMD.map { it.toByte() }.toByteArray()
-                val initBytes = ObdProtocols.HONDA_INIT_CMD.map { it.toByte() }.toByteArray()
-                onLog("TX → ${EcuMapEngine.formatHexPacket(ObdProtocols.HONDA_WAKEUP_CMD)}")
-                conn.bulkTransfer(outEp, wakeBytes, wakeBytes.size, 400)
-                Thread.sleep(120L)
-                onLog("TX → ${EcuMapEngine.formatHexPacket(ObdProtocols.HONDA_INIT_CMD)}")
-                conn.bulkTransfer(outEp, initBytes, initBytes.size, 400)
-                val buf = ByteArray(64)
-                val readCount = conn.bulkTransfer(inEp, buf, buf.size, 600)
-                if (readCount > 0) {
-                    val rxHex = buf.take(readCount).map { it.toInt() and 0xFF }
-                    val msg = EcuMapEngine.formatHexPacket(rxHex)
-                    onLog("RX ← $msg")
-                    msg
-                } else {
-                    "ไม่มีสัญญาณตอบกลับ (ตรวจปลั๊ก DLC 4-pin และเปิดสวิตช์กุญแจ ON)"
+            ioMutex.withLock {
+                val conn = usbConnection
+                val outEp = usbOutEp
+                val inEp = usbInEp
+                if (conn == null || outEp == null || inEp == null) {
+                    return@withLock Result.failure(
+                        IllegalStateException("กรุณาเชื่อมต่อสาย USB-OTG FTDI ก่อนส่งคำสั่ง K-Line")
+                    )
+                }
+                runCatching {
+                    val wakeBytes = ObdProtocols.HONDA_WAKEUP_CMD.map { it.toByte() }.toByteArray()
+                    val initBytes = ObdProtocols.HONDA_INIT_CMD.map { it.toByte() }.toByteArray()
+                    onLog("TX → ${EcuMapEngine.formatHexPacket(ObdProtocols.HONDA_WAKEUP_CMD)}")
+                    val wakeTx = conn.bulkTransfer(outEp, wakeBytes, wakeBytes.size, 400)
+                    if (wakeTx < 0) throw IOException("ส่งคำสั่ง Wake-up ผ่านสาย USB ไม่สำเร็จ")
+                    Thread.sleep(120L)
+                    onLog("TX → ${EcuMapEngine.formatHexPacket(ObdProtocols.HONDA_INIT_CMD)}")
+                    val initTx = conn.bulkTransfer(outEp, initBytes, initBytes.size, 400)
+                    if (initTx < 0) throw IOException("ส่งคำสั่ง Init ผ่านสาย USB ไม่สำเร็จ")
+                    val buf = ByteArray(64)
+                    val readCount = conn.bulkTransfer(inEp, buf, buf.size, 600)
+                    if (readCount > 0) {
+                        val rxHex = buf.take(readCount).map { it.toInt() and 0xFF }
+                        val msg = EcuMapEngine.formatHexPacket(rxHex)
+                        onLog("RX ← $msg")
+                        msg
+                    } else {
+                        "ไม่มีสัญญาณตอบกลับ (ตรวจปลั๊ก DLC 4-pin และเปิดสวิตช์กุญแจ ON)"
+                    }
                 }
             }
         }
@@ -313,42 +321,68 @@ class LiveDiagnosticClient(private val context: Context) {
         usbOutEp = null
     }
 
-    private fun sendAndRead(command: String, timeoutMs: Long): String {
+    private suspend fun sendAndRead(command: String, timeoutMs: Long): String = ioMutex.withLock {
         val payload = (command + "\r").toByteArray(Charsets.US_ASCII)
         val outStream = btOut
         val inStream = btIn
         if (outStream != null && inStream != null) {
-            outStream.write(payload)
-            outStream.flush()
-            val deadline = System.currentTimeMillis() + timeoutMs
-            val sb = StringBuilder()
-            val buf = ByteArray(128)
-            while (System.currentTimeMillis() < deadline) {
-                if (inStream.available() > 0) {
-                    val n = inStream.read(buf)
-                    if (n > 0) {
-                        val chunk = String(buf, 0, n, Charsets.US_ASCII)
-                        sb.append(chunk)
-                        if (chunk.contains('>')) break
-                    }
-                } else {
-                    Thread.sleep(25L)
+            try {
+                // Flush any stale bytes left over from a previous timed-out response
+                val drainBuf = ByteArray(128)
+                while (inStream.available() > 0) {
+                    inStream.read(drainBuf)
                 }
+                outStream.write(payload)
+                outStream.flush()
+                val deadline = System.currentTimeMillis() + timeoutMs
+                val sb = StringBuilder()
+                val buf = ByteArray(128)
+                while (System.currentTimeMillis() < deadline) {
+                    val available = inStream.available()
+                    if (available > 0) {
+                        val n = inStream.read(buf)
+                        if (n < 0) throw IOException("การเชื่อมต่อ Bluetooth หลุดระหว่างอ่านข้อมูล")
+                        if (n > 0) {
+                            val chunk = String(buf, 0, n, Charsets.US_ASCII)
+                            sb.append(chunk)
+                            if (chunk.contains('>')) break
+                        }
+                    } else {
+                        Thread.sleep(20L)
+                    }
+                }
+                return@withLock sb.toString().replace("\r", " ").replace("\n", " ").trim()
+            } catch (e: IOException) {
+                disconnect()
+                throw IOException("การเชื่อมต่อ Bluetooth OBD2 ขาดหาย กรุณาต่อใหม่อีกครั้ง", e)
             }
-            return sb.toString().replace("\r", " ").replace("\n", " ").trim()
         }
 
         val conn = usbConnection
         val outEp = usbOutEp
         val inEp = usbInEp
         if (conn != null && outEp != null && inEp != null) {
-            conn.bulkTransfer(outEp, payload, payload.size, timeoutMs.toInt())
-            val buf = ByteArray(128)
-            val n = conn.bulkTransfer(inEp, buf, buf.size, timeoutMs.toInt())
-            if (n > 0) {
-                return String(buf, 0, n, Charsets.US_ASCII).replace("\r", " ").replace("\n", " ").trim()
+            val tx = conn.bulkTransfer(outEp, payload, payload.size, timeoutMs.toInt())
+            if (tx < 0) {
+                disconnect()
+                throw IOException("สาย USB-OTG หลุดการเชื่อมต่อ กรุณาเสียบและสแกนใหม่")
             }
+            val deadline = System.currentTimeMillis() + timeoutMs
+            val sb = StringBuilder()
+            val buf = ByteArray(128)
+            while (System.currentTimeMillis() < deadline) {
+                val remaining = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 250)
+                val n = conn.bulkTransfer(inEp, buf, buf.size, remaining)
+                if (n > 0) {
+                    val chunk = String(buf, 0, n, Charsets.US_ASCII)
+                    sb.append(chunk)
+                    if (chunk.contains('>')) break
+                } else if (sb.isNotEmpty()) {
+                    break
+                }
+            }
+            return@withLock sb.toString().replace("\r", " ").replace("\n", " ").trim()
         }
-        return ""
+        ""
     }
 }

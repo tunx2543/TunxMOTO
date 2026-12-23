@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -106,6 +107,7 @@ fun XrayFaultSection(
     session: DiagnosticSessionState,
     aiState: AiFaultUiState,
     onRunDiagnosis: (selectedSymptoms: List<String>, customNote: String) -> Unit,
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -115,6 +117,13 @@ fun XrayFaultSection(
     var customSymptomText by remember { mutableStateOf("") }
 
     val aiResult = (aiState as? AiFaultUiState.Success)?.result
+    LaunchedEffect(aiResult?.generatedAtMs) {
+        val topHotspot = aiResult?.predictions?.firstOrNull()?.hotspotId
+        if (!topHotspot.isNullOrBlank()) {
+            selectedHotspotId = topHotspot
+            xrayAlpha = 0.92f
+        }
+    }
     val predictedBySpot = remember(aiResult) {
         aiResult?.predictions?.associateBy { it.hotspotId }.orEmpty()
     }
@@ -131,6 +140,7 @@ fun XrayFaultSection(
         val encoded = Uri.encode("$bikeName $query วิธีแก้ อาการเสีย")
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=$encoded"))
         runCatching { context.startActivity(intent) }
+            .onFailure { onNotify("ไม่พบเว็บเบราว์เซอร์สำหรับเปิดค้นหาบนเครื่องนี้") }
     }
 
     Column(
@@ -510,6 +520,13 @@ fun XrayFaultSection(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("วิเคราะห์อาการด้วย AI เชิงลึก", style = MaterialTheme.typography.labelLarge)
                     }
+                }
+                if (aiState !is AiFaultUiState.Loading && !canRun) {
+                    Text(
+                        text = "กรุณาเลือกอาการอย่างน้อย 1 ข้อ หรือพิมพ์อาการที่พบก่อนกดวิเคราะห์",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
                 }
 
                 when (aiState) {

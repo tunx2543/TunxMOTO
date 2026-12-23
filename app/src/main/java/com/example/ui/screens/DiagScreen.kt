@@ -211,7 +211,11 @@ fun DiagScreen(
             putExtra(Intent.EXTRA_SUBJECT, "รายงานตรวจเช็ค $bikeName ($yearLabel)")
             putExtra(Intent.EXTRA_TEXT, report)
         }
-        context.startActivity(Intent.createChooser(intent, "แชร์รายงานตรวจเช็คให้ช่าง / LINE"))
+        runCatching {
+            context.startActivity(Intent.createChooser(intent, "แชร์รายงานตรวจเช็คให้ช่าง / LINE"))
+        }.onFailure {
+            onNotify("ไม่พบแอพที่รองรับการแชร์ข้อความบนเครื่องนี้")
+        }
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -489,6 +493,40 @@ private fun CompactConnectionCard(
                 }
             }
 
+            if (session.statusMessage.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("obd_status_message"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = when (session.connectionState) {
+                        ConnectionState.ERROR -> StatusCriticalBg
+                        ConnectionState.CONNECTING -> TelemetryCyan.copy(alpha = 0.12f)
+                        ConnectionState.CONNECTED -> StatusSafeBg
+                        ConnectionState.DISCONNECTED -> ChassisSurfaceHigh
+                    },
+                    border = BorderStroke(
+                        1.dp,
+                        when (session.connectionState) {
+                            ConnectionState.ERROR -> StatusCritical.copy(alpha = 0.5f)
+                            ConnectionState.CONNECTING -> TelemetryCyan.copy(alpha = 0.45f)
+                            ConnectionState.CONNECTED -> StatusSafe.copy(alpha = 0.4f)
+                            ConnectionState.DISCONNECTED -> ChassisOutline.copy(alpha = 0.7f)
+                        }
+                    )
+                ) {
+                    Text(
+                        text = session.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when (session.connectionState) {
+                            ConnectionState.ERROR -> StatusCritical
+                            ConnectionState.CONNECTING -> TelemetryCyan
+                            ConnectionState.CONNECTED -> StatusSafe
+                            ConnectionState.DISCONNECTED -> TextSecondary
+                        },
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             if (session.devices.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     session.devices.forEach { dev ->
@@ -692,6 +730,27 @@ private fun DiagChecksContent(
 ) {
     var openCard by remember { mutableStateOf("dtc") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (session.connectionState != ConnectionState.CONNECTED) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("checks_disconnected_hint"),
+                shape = RoundedCornerShape(12.dp),
+                color = StatusWarningBg,
+                border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = StatusWarning, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = "ยังไม่ได้เชื่อมต่อ OBD2 — ปุ่มตรวจเช็คจะกดได้เมื่อเชื่อมต่ออแดปเตอร์ที่แท็บ \"ค่าสด & HUD\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusWarning
+                    )
+                }
+            }
+        }
         // 1. DTC Codes (Mode 03 + Pending 07 + Permanent 0A)
         val extraDtcCount = session.pendingDtcCodes.size + session.permanentDtcCodes.size
         val dtcBadge = when {
@@ -927,6 +986,21 @@ private fun DiagToolsContent(
     var selectedTableId by remember { mutableIntStateOf(0x17) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (session.connectionState != ConnectionState.CONNECTED) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().testTag("tools_disconnected_hint"),
+                shape = RoundedCornerShape(12.dp),
+                color = ChassisSurfaceHigh,
+                border = BorderStroke(1.dp, ChassisOutline.copy(alpha = 0.7f))
+            ) {
+                Text(
+                    text = "โหมดออฟไลน์: เปิด Replay CSV และดูผังปลั๊กได้ทันที · ต่อ OBD2/USB-OTG เพื่ออ่าน Mode 09, สแกน PID หรืออัด Log",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                )
+            }
+        }
         CompactExpandCard(
             title = "ข้อมูลกล่อง ECU (Mode 09)",
             badgeText = session.vehicleInfo.vin?.takeLast(6)?.let { "VIN …$it" }

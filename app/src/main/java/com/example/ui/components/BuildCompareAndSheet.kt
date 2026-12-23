@@ -629,7 +629,11 @@ fun BuildSheetCard(
                             putExtra(Intent.EXTRA_SUBJECT, "MotoTune Build Sheet: $buildTitle")
                             putExtra(Intent.EXTRA_TEXT, sheetText)
                         }
-                        context.startActivity(Intent.createChooser(intent, "แชร์ใบสรุปสเปกให้ช่าง"))
+                        runCatching {
+                            context.startActivity(Intent.createChooser(intent, "แชร์ใบสรุปสเปกให้ช่าง"))
+                        }.onFailure {
+                            onNotify("ไม่พบแอพที่รองรับการแชร์ข้อความบนเครื่องนี้")
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = RacingOrange),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),

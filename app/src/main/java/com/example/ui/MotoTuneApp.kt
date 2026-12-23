@@ -312,6 +312,7 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                                 session = uiState.liveDiagnostic,
                                 aiState = uiState.aiFaultState,
                                 onRunDiagnosis = viewModel::runAiFaultDiagnosis,
+                                onNotify = viewModel::notifyMessage,
                                 modifier = contentModifier
                             )
 

@@ -16,6 +16,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 
+data class LogStreamState<T>(
+    val items: List<T> = emptyList(),
+    val isLoading: Boolean = true,
+    val errorMessage: String? = null
+)
+
 /**
  * Cloud Firestore repository for owner-private Service & Fuel logs.
  * Strictly binds to the provisioned named database ID and gates all access behind Auth UID.
@@ -36,48 +42,62 @@ class MaintenanceRepository(context: Context) {
     private fun fuelCollection(uid: String) =
         db.collection("users").document(uid).collection("fuelLogs")
 
-    fun observeServiceLogs(uid: String): Flow<List<ServiceLogEntry>> = callbackFlow {
+    fun observeServiceLogs(uid: String): Flow<LogStreamState<ServiceLogEntry>> = callbackFlow {
         if (uid.isBlank()) {
-            trySend(emptyList())
+            trySend(LogStreamState(items = emptyList(), isLoading = false))
             close()
             return@callbackFlow
         }
+        trySend(LogStreamState(isLoading = true))
         val path = "users/$uid/serviceLogs"
         val listener = serviceCollection(uid)
             .orderBy("mileageKm", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, path)
-                    close(error)
+                    val mapped = handleFirestoreError(error, OperationType.LIST, path)
+                    trySend(
+                        LogStreamState(
+                            items = emptyList(),
+                            isLoading = false,
+                            errorMessage = mapped.message ?: "โหลดประวัติซ่อมบำรุงไม่สำเร็จ"
+                        )
+                    )
                     return@addSnapshotListener
                 }
                 val items = snapshot?.documents.orEmpty().mapNotNull { doc ->
                     doc.toServiceLogOrNull()
                 }
-                trySend(items)
+                trySend(LogStreamState(items = items, isLoading = false, errorMessage = null))
             }
         awaitClose { listener.remove() }
     }
 
-    fun observeFuelLogs(uid: String): Flow<List<FuelLogEntry>> = callbackFlow {
+    fun observeFuelLogs(uid: String): Flow<LogStreamState<FuelLogEntry>> = callbackFlow {
         if (uid.isBlank()) {
-            trySend(emptyList())
+            trySend(LogStreamState(items = emptyList(), isLoading = false))
             close()
             return@callbackFlow
         }
+        trySend(LogStreamState(isLoading = true))
         val path = "users/$uid/fuelLogs"
         val listener = fuelCollection(uid)
             .orderBy("odometerKm", Query.Direction.DESCENDING)
             .addSnapshotListener { snapshot, error ->
                 if (error != null) {
-                    handleFirestoreError(error, OperationType.LIST, path)
-                    close(error)
+                    val mapped = handleFirestoreError(error, OperationType.LIST, path)
+                    trySend(
+                        LogStreamState(
+                            items = emptyList(),
+                            isLoading = false,
+                            errorMessage = mapped.message ?: "โหลดประวัติเติมน้ำมันไม่สำเร็จ"
+                        )
+                    )
                     return@addSnapshotListener
                 }
                 val items = snapshot?.documents.orEmpty().mapNotNull { doc ->
                     doc.toFuelLogOrNull()
                 }
-                trySend(items)
+                trySend(LogStreamState(items = items, isLoading = false, errorMessage = null))
             }
         awaitClose { listener.remove() }
     }
