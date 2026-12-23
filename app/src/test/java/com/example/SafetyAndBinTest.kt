@@ -3,10 +3,10 @@ package com.example
 import com.example.domain.EcuMapEngine
 import com.example.domain.EcuMapType
 import com.example.domain.EnginePlatforms
-import com.example.hardware.BinFileInspector
 import com.example.hardware.DataLogFrame
 import com.example.hardware.DataloggerEngine
 import com.example.hardware.LiveTelemetry
+import com.example.hardware.ObdProtocols
 import com.example.hardware.SafetyGateLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,27 +16,34 @@ import org.junit.Test
 class SafetyAndBinTest {
 
     @Test
-    fun binFileInspector_detectsSizesChecksumsIdentifiersAndCorruptDump() {
-        val rom128k = ByteArray(131_072) { (it * 37 + 13).toByte() }
-        val tag = "KEIHIN 38770-K73-T61".toByteArray(Charsets.US_ASCII)
-        System.arraycopy(tag, 0, rom128k, 256, tag.size)
+    fun obdFuelAndTrimPids_decodeAndEnrichFuelEconomyAccurately() {
+        var tel = LiveTelemetry()
+        tel = ObdProtocols.applyMode01Response(tel, "41 06 88") // (136-128)*100/128 = +6.25%
+        tel = ObdProtocols.applyMode01Response(tel, "41 07 7C") // (124-128)*100/128 = -3.125%
+        tel = ObdProtocols.applyMode01Response(tel, "41 44 80 00", stoichAfr = 14.2f) // lambda 1.0 -> AFR 14.2
+        tel = ObdProtocols.applyMode01Response(tel, "41 5E 00 1E") // 30/20 = 1.5 L/h
+        tel = ObdProtocols.applyMode01Response(tel, "41 0D 3C") // 60 km/h
 
-        val result = BinFileInspector.inspect("wave125i_stock.bin", rom128k)
-        assertEquals(131_072, result.sizeBytes)
-        assertTrue(result.sizeCategory.contains("128 KB"))
-        assertEquals(16, result.sha256Short.length)
-        assertEquals(8, result.crc32Hex.length)
-        assertEquals(4, result.additiveSum16Hex.length)
-        assertEquals(2, result.complement8Hex.length)
-        assertTrue(result.detectedIdentifiers.contains("38770-K73-T61"))
-        assertTrue(result.detectedIdentifiers.contains("KEIHIN"))
-        assertFalse(result.isSuspiciousDump)
+        assertEquals(6.25f, tel.stftPct!!, 0.05f)
+        assertEquals(-3.125f, tel.ltftPct!!, 0.05f)
+        assertEquals(1.0f, tel.lambdaRatio!!, 0.01f)
+        assertEquals(14.2f, tel.commandedAfr!!, 0.05f)
+        assertEquals(1.5f, tel.fuelRateLh!!, 0.01f)
 
-        val blank64k = ByteArray(65_536) { 0xFF.toByte() }
-        val blankResult = BinFileInspector.inspect("blank.bin", blank64k)
-        assertTrue(blankResult.sizeCategory.contains("64 KB"))
-        assertTrue(blankResult.isSuspiciousDump)
-        assertEquals(100f, blankResult.ffBytePct, 0.01f)
+        val enrichedDirect = DataloggerEngine.enrichFuelMetrics(tel, displacementCc = 156.9f, stoichAfr = 14.2f)
+        assertEquals(1.5f, enrichedDirect.estimatedFuelRateLh!!, 0.01f)
+        assertEquals(40.0f, enrichedDirect.estimatedKmPerL!!, 0.1f)
+
+        // Fallback Speed-Density estimate when PID 015E is absent
+        val sdInput = LiveTelemetry(rpm = 6000, mapKpa = 80, iatC = 32f, tpsPct = 50f, speedKmh = 60)
+        val enrichedSd = DataloggerEngine.enrichFuelMetrics(sdInput, displacementCc = 124.9f, stoichAfr = 14.2f)
+        assertTrue((enrichedSd.estimatedFuelRateLh ?: 0f) > 0.3f)
+        assertTrue((enrichedSd.estimatedKmPerL ?: 0f) > 10f)
+
+        // Offline stays null (never invents fake data)
+        val offline = DataloggerEngine.enrichFuelMetrics(LiveTelemetry(), displacementCc = 124.9f)
+        assertEquals(null, offline.estimatedFuelRateLh)
+        assertEquals(null, offline.estimatedKmPerL)
     }
 
     @Test
@@ -84,8 +91,8 @@ class SafetyAndBinTest {
     @Test
     fun dataloggerCsv_roundTripsFramesCorrectly() {
         val input = listOf(
-            DataLogFrame(0.0f, 1650, 0.0f, 82.0f, 34.0f, 41, 0, 14.5f, 13.4f, 0.45f),
-            DataLogFrame(1.2f, 6400, 75.5f, 84.5f, 35.0f, 92, 68, 26.0f, 13.8f, 0.82f)
+            DataLogFrame(0.0f, 1650, 0.0f, 82.0f, 34.0f, 41, 0, 14.5f, 13.4f, 0.45f, stftPct = 1.6f, ltftPct = -0.8f, afr = 14.2f, fuelRateLh = 0.25f, kmPerL = null),
+            DataLogFrame(1.2f, 6400, 75.5f, 84.5f, 35.0f, 92, 68, 26.0f, 13.8f, 0.82f, stftPct = 4.7f, ltftPct = -1.6f, afr = 13.5f, fuelRateLh = 1.65f, kmPerL = 41.2f)
         )
         val csv = DataloggerEngine.exportLogCsv(input)
         val parsed = DataloggerEngine.parseLogCsv(csv)
@@ -94,6 +101,11 @@ class SafetyAndBinTest {
         assertEquals(6400, parsed[1].rpm)
         assertEquals(75.5f, parsed[1].tpsPct!!, 0.1f)
         assertEquals(13.8f, parsed[1].batteryVolts!!, 0.01f)
+        assertEquals(4.7f, parsed[1].stftPct!!, 0.1f)
+        assertEquals(-1.6f, parsed[1].ltftPct!!, 0.1f)
+        assertEquals(13.5f, parsed[1].afr!!, 0.05f)
+        assertEquals(1.65f, parsed[1].fuelRateLh!!, 0.02f)
+        assertEquals(41.2f, parsed[1].kmPerL!!, 0.1f)
     }
 
     @Test

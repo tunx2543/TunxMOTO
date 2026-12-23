@@ -45,11 +45,11 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -173,23 +173,31 @@ fun EngineCutawayCanvas(
         isRunning = activeRunning
     )
 
-    // Real-time PCM engine exhaust sound synth
+    // Real-time PCM engine exhaust sound synth (thread-safe volatile parameter handoff)
     val audioSynth = remember { EngineAudioSynth() }
-    val latestAudioParams by rememberUpdatedState(
-        EngineAudioParams(
-            rpm = previewRpm,
-            rpmLimiter = simulation.config.rpmLimiter,
-            compressionRatio = simulation.staticCompressionRatio,
-            exhaustType = simulation.config.exhaustType,
-            camProfile = simulation.config.camProfile,
-            isValveFloating = snap.isValveFloating,
-            isRunning = activeRunning,
-            enabled = soundEnabled
-        )
+    val audioParamsHolder = remember {
+        object {
+            @Volatile
+            var current: EngineAudioParams = EngineAudioParams(enabled = false)
+        }
+    }
+    val desiredAudioParams = EngineAudioParams(
+        rpm = previewRpm,
+        rpmLimiter = simulation.config.rpmLimiter,
+        compressionRatio = simulation.staticCompressionRatio,
+        exhaustType = simulation.config.exhaustType,
+        camProfile = simulation.config.camProfile,
+        isValveFloating = snap.isValveFloating,
+        isRunning = activeRunning,
+        enabled = soundEnabled
     )
+    SideEffect {
+        audioParamsHolder.current = desiredAudioParams
+    }
     LaunchedEffect(soundEnabled) {
         if (soundEnabled) {
-            audioSynth.run { latestAudioParams }
+            audioParamsHolder.current = desiredAudioParams
+            audioSynth.run { audioParamsHolder.current }
         }
     }
 

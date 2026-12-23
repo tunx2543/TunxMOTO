@@ -44,13 +44,21 @@ data class LiveTelemetry(
     val timingAdvanceDeg: Float? = null,
     val batteryVolts: Float? = null,
     val o2Volts: Float? = null,
+    val stftPct: Float? = null,
+    val ltftPct: Float? = null,
+    val lambdaRatio: Float? = null,
+    val commandedAfr: Float? = null,
+    val fuelRateLh: Float? = null,
+    val estimatedFuelRateLh: Float? = null,
+    val estimatedKmPerL: Float? = null,
     val updatedAtMs: Long = 0L,
     val rawLastResponse: String = ""
 ) {
     val hasAnyData: Boolean
         get() = rpm != null || tpsPct != null || ectC != null ||
             iatC != null || mapKpa != null || speedKmh != null ||
-            timingAdvanceDeg != null || batteryVolts != null || o2Volts != null
+            timingAdvanceDeg != null || batteryVolts != null || o2Volts != null ||
+            stftPct != null || ltftPct != null || lambdaRatio != null || fuelRateLh != null
 }
 
 data class DtcCode(
@@ -98,6 +106,5 @@ data class DiagnosticSessionState(
         title = "รอตรวจสภาพรถจริง",
         detail = "เมื่อเชื่อมต่อแล้ว ระบบจะเฝ้าระวังแรงดันแบต (≥ 12.4V) และความร้อนเครื่อง (< 105°C) อัตโนมัติ",
         blockWriteActions = false
-    ),
-    val binInspection: BinInspectionResult? = null
+    )
 )

@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,7 +15,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -39,9 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.hardware.ConnectionState
@@ -51,7 +46,6 @@ import com.example.ui.theme.ChassisOutline
 import com.example.ui.theme.ChassisSurface
 import com.example.ui.theme.ChassisSurfaceHigh
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.RacingOrange
 import com.example.ui.theme.StatusCritical
 import com.example.ui.theme.StatusCriticalBg
@@ -65,8 +59,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 /**
- * Battery/Temperature Safety Gate card, Real Datalogger (Record + CSV Save/Load + Replay scrubber),
- * and Read-Only .BIN ROM File Inspector & Checksum Verifier.
+ * Battery/Temperature Safety Gate card and Real Datalogger (Record + CSV Save/Load + Replay scrubber).
  */
 @Composable
 fun SafetyGateCard(
@@ -224,7 +217,15 @@ fun DataloggerCard(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "t=${String.format("%.2f", replayFrame.elapsedSec)}s · ${replayFrame.rpm ?: "—"} RPM · TPS ${replayFrame.tpsPct?.let { String.format("%.1f", it) } ?: "—"}% · ไฟ ${replayFrame.timingDeg?.let { String.format("%.1f", it) } ?: "—"}° · แบต ${replayFrame.batteryVolts?.let { String.format("%.2f", it) } ?: "—"}V",
+                                    text = buildString {
+                                        append("t=${String.format("%.2f", replayFrame.elapsedSec)}s")
+                                        append(" · ${replayFrame.rpm ?: "—"} RPM")
+                                        append(" · TPS ${replayFrame.tpsPct?.let { String.format("%.1f", it) } ?: "—"}%")
+                                        append(" · ECT ${replayFrame.ectC?.let { String.format("%.0f", it) } ?: "—"}°C")
+                                        replayFrame.afr?.let { append(" · AFR ${String.format("%.1f", it)}") }
+                                        replayFrame.kmPerL?.let { append(" · ${String.format("%.1f", it)} km/L") }
+                                        append(" · แบต ${replayFrame.batteryVolts?.let { String.format("%.2f", it) } ?: "—"}V")
+                                    },
                                     fontFamily = MonoFontFamily,
                                     fontSize = 10.sp,
                                     color = TextPrimary
@@ -254,140 +255,6 @@ fun DataloggerCard(
                                 modifier = Modifier.testTag("log_replay_slider")
                             )
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun BinInspectorCard(
-    session: DiagnosticSessionState,
-    onPickBinFile: () -> Unit,
-    onPickBinViaFileManager: () -> Unit = onPickBinFile,
-    modifier: Modifier = Modifier
-) {
-    val result = session.binInspection
-
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = ChassisSurface,
-        border = BorderStroke(1.dp, ChassisOutline)
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.Description, contentDescription = null, tint = TelemetryCyan)
-                    Text("ตรวจสอบไฟล์ .BIN (Read-Only)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                }
-                Text("64KB–2MB", fontFamily = MonoFontFamily, fontSize = 10.sp, color = TextMuted)
-            }
-
-            Text(
-                text = "เลือกไฟล์ ROM (.BIN) ที่มีอยู่เพื่อคำนวณ SHA-256, CRC-32, Additive/Complement Checksum, ตรวจไบต์ว่าง (FF%/00%) และสแกนรหัสกล่อง ECM อัตโนมัติ (ไม่เขียนทับกล่องรถ)",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary
-            )
-
-            Button(
-                onClick = onPickBinFile,
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bin_pick_btn"),
-                colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyan, contentColor = ObsidianBg)
-            ) {
-                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("เลือกไฟล์ .BIN จากเครื่อง", maxLines = 1)
-            }
-
-            OutlinedButton(
-                onClick = onPickBinViaFileManager,
-                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bin_pick_alt_btn"),
-                border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.55f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TelemetryCyan)
-            ) {
-                Icon(Icons.Rounded.Description, contentDescription = null, modifier = Modifier.size(17.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("เปิดผ่านแอปจัดการไฟล์อื่น (ถ้าหาไม่เจอ)", maxLines = 1)
-            }
-
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
-                color = ChassisSurfaceHigh.copy(alpha = 0.65f)
-            ) {
-                Text(
-                    text = "💡 หากไม่เห็นไฟล์ .BIN: กดเมนู ☰ มุมซ้ายบน → เลือกที่จัดเก็บข้อมูลภายใน → Download (หลีกเลี่ยงโฟลเดอร์ Android/data และแตกไฟล์ .zip/.rar ก่อนเปิด)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-            }
-
-            if (result != null) {
-                val accent = if (result.isSuspiciousDump) StatusCritical else StatusSafe
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = ChassisSurfaceHigh,
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.55f))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(result.fileName, style = MaterialTheme.typography.labelLarge, color = TextPrimary)
-                        Text(
-                            text = "${result.sizeBytes} bytes · ${result.sizeCategory}",
-                            fontFamily = MonoFontFamily,
-                            fontSize = 11.sp,
-                            color = TelemetryCyan
-                        )
-                        Text(
-                            text = "CRC-32: ${result.crc32Hex} · Sum16: ${result.additiveSum16Hex} · CS8: 0x${result.complement8Hex}",
-                            fontFamily = MonoFontFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = StatusSafe
-                        )
-                        Text(
-                            text = "SHA-256: ${result.sha256Short}… · FF: ${String.format("%.1f", result.ffBytePct)}% · 00: ${String.format("%.1f", result.zeroBytePct)}%",
-                            fontFamily = MonoFontFamily,
-                            fontSize = 10.sp,
-                            color = TextSecondary
-                        )
-
-                        if (result.detectedIdentifiers.isNotEmpty()) {
-                            Text(
-                                text = "รหัสที่พบในไฟล์: ${result.detectedIdentifiers.joinToString(", ")}",
-                                fontFamily = MonoFontFamily,
-                                fontSize = 11.sp,
-                                color = RacingOrange
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(ObsidianBg)
-                                .padding(8.dp)
-                        ) {
-                            Text(
-                                text = result.headerHexPreview,
-                                fontFamily = MonoFontFamily,
-                                fontSize = 10.sp,
-                                color = TextMuted
-                            )
-                        }
-
-                        Text(
-                            text = result.safetyNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = accent
-                        )
                     }
                 }
             }

@@ -15,7 +15,12 @@ data class DataLogFrame(
     val speedKmh: Int?,
     val timingDeg: Float?,
     val batteryVolts: Float?,
-    val o2Volts: Float?
+    val o2Volts: Float?,
+    val stftPct: Float? = null,
+    val ltftPct: Float? = null,
+    val afr: Float? = null,
+    val fuelRateLh: Float? = null,
+    val kmPerL: Float? = null
 )
 
 enum class SafetyGateLevel {
@@ -37,10 +42,50 @@ data class SafetyGateStatus(
  */
 object DataloggerEngine {
 
+    const val MAX_REPLAY_CSV_BYTES = 2 * 1024 * 1024 // 2 MB cap
     const val MIN_WARNING_VOLTS = 12.4f
     const val MIN_SAFE_VOLTS = 11.8f
     const val MAX_WARNING_ECT_C = 98f
     const val MAX_CRITICAL_ECT_C = 105f
+
+    /**
+     * Populates estimated L/h and km/L on a live [LiveTelemetry] snapshot using real ECU sensor data.
+     * Prefers direct OBD PID 015E (fuel rate) when available; otherwise derives a Speed-Density
+     * estimate from real RPM, MAP, IAT, and the bike's displacement. Never invents data when offline.
+     */
+    fun enrichFuelMetrics(
+        telemetry: LiveTelemetry,
+        displacementCc: Float,
+        stoichAfr: Float = 14.2f
+    ): LiveTelemetry {
+        val directLh = telemetry.fuelRateLh?.takeIf { it > 0.02f }
+        val estLh = if (directLh != null) {
+            directLh
+        } else {
+            val rpm = telemetry.rpm ?: 0
+            val map = telemetry.mapKpa ?: 0
+            if (rpm > 300 && map > 10 && displacementCc > 40f) {
+                val iatK = (telemetry.iatC ?: 30f) + 273.15f
+                val airDensityGPerL = map / (0.28705f * iatK) // ideal gas law
+                val dispL = displacementCc / 1000f
+                val ve = (0.68f + (telemetry.tpsPct ?: 15f) * 0.0022f).coerceIn(0.62f, 0.94f)
+                val airFlowGPerSec = dispL * (rpm / 120f) * ve * airDensityGPerL // 4-stroke intake every 2 revs
+                val trimFactor = 1f + ((telemetry.stftPct ?: 0f) + (telemetry.ltftPct ?: 0f)) / 100f
+                val effAfr = (telemetry.commandedAfr ?: stoichAfr).coerceIn(8.5f, 18.0f)
+                ((airFlowGPerSec * 3600f * trimFactor) / (effAfr * 740f)).coerceIn(0.05f, 25f)
+            } else null
+        }
+
+        val speed = telemetry.speedKmh
+        val kmPerL = if (estLh != null && estLh > 0.05f && speed != null && speed > 0) {
+            (speed / estLh).coerceIn(0.5f, 150f)
+        } else null
+
+        return telemetry.copy(
+            estimatedFuelRateLh = estLh,
+            estimatedKmPerL = kmPerL
+        )
+    }
 
     /** Evaluates real live battery voltage and engine temperature to gate risky diagnostic actions. */
     fun evaluateSafetyGate(telemetry: LiveTelemetry, isConnected: Boolean): SafetyGateStatus {
@@ -101,7 +146,7 @@ object DataloggerEngine {
     fun exportLogCsv(frames: List<DataLogFrame>): String {
         val sb = StringBuilder()
         sb.appendLine("# MotoTune Real Telemetry Datalog")
-        sb.appendLine("time_s,rpm,tps_pct,ect_c,iat_c,map_kpa,speed_kmh,timing_btdc,battery_v,o2_v")
+        sb.appendLine("time_s,rpm,tps_pct,ect_c,iat_c,map_kpa,speed_kmh,timing_btdc,battery_v,o2_v,stft_pct,ltft_pct,afr,fuel_lh,km_l")
         frames.forEach { f ->
             sb.appendLine(
                 listOf(
@@ -114,7 +159,12 @@ object DataloggerEngine {
                     f.speedKmh?.toString() ?: "",
                     f.timingDeg?.let { String.format("%.1f", it) } ?: "",
                     f.batteryVolts?.let { String.format("%.2f", it) } ?: "",
-                    f.o2Volts?.let { String.format("%.3f", it) } ?: ""
+                    f.o2Volts?.let { String.format("%.3f", it) } ?: "",
+                    f.stftPct?.let { String.format("%.1f", it) } ?: "",
+                    f.ltftPct?.let { String.format("%.1f", it) } ?: "",
+                    f.afr?.let { String.format("%.2f", it) } ?: "",
+                    f.fuelRateLh?.let { String.format("%.2f", it) } ?: "",
+                    f.kmPerL?.let { String.format("%.1f", it) } ?: ""
                 ).joinToString(",")
             )
         }
@@ -141,7 +191,12 @@ object DataloggerEngine {
                             speedKmh = cols.getOrNull(6)?.toIntOrNull(),
                             timingDeg = cols.getOrNull(7)?.toFloatOrNull(),
                             batteryVolts = cols.getOrNull(8)?.toFloatOrNull(),
-                            o2Volts = cols.getOrNull(9)?.toFloatOrNull()
+                            o2Volts = cols.getOrNull(9)?.toFloatOrNull(),
+                            stftPct = cols.getOrNull(10)?.toFloatOrNull(),
+                            ltftPct = cols.getOrNull(11)?.toFloatOrNull(),
+                            afr = cols.getOrNull(12)?.toFloatOrNull(),
+                            fuelRateLh = cols.getOrNull(13)?.toFloatOrNull(),
+                            kmPerL = cols.getOrNull(14)?.toFloatOrNull()
                         )
                     )
                 }

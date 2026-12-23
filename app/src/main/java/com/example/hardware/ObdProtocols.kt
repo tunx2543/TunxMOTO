@@ -42,7 +42,11 @@ object ObdProtocols {
     }
 
     /** Applies an OBD-II Mode 01 response string onto the current LiveTelemetry snapshot. */
-    fun applyMode01Response(current: LiveTelemetry, raw: String): LiveTelemetry {
+    fun applyMode01Response(
+        current: LiveTelemetry,
+        raw: String,
+        stoichAfr: Float = 14.2f
+    ): LiveTelemetry {
         val bytes = parseHexResponse(raw)
         if (bytes.size < 3 || bytes[0] != 0x41) return current
         val pid = bytes[1]
@@ -74,6 +78,14 @@ object ObdProtocols {
                 val deg = (bytes[2] / 2f) - 64f
                 current.copy(timingAdvanceDeg = deg, updatedAtMs = now, rawLastResponse = raw.trim())
             }
+            0x06 -> {
+                val stft = ((bytes[2] - 128) * 100f) / 128f
+                current.copy(stftPct = stft, updatedAtMs = now, rawLastResponse = raw.trim())
+            }
+            0x07 -> {
+                val ltft = ((bytes[2] - 128) * 100f) / 128f
+                current.copy(ltftPct = ltft, updatedAtMs = now, rawLastResponse = raw.trim())
+            }
             0x14 -> {
                 val o2v = bytes[2] / 200f
                 current.copy(o2Volts = o2v, updatedAtMs = now, rawLastResponse = raw.trim())
@@ -81,6 +93,20 @@ object ObdProtocols {
             0x42 -> if (bytes.size >= 4) {
                 val v = ((bytes[2] * 256) + bytes[3]) / 1000f
                 current.copy(batteryVolts = v, updatedAtMs = now, rawLastResponse = raw.trim())
+            } else current
+            0x44 -> if (bytes.size >= 4) {
+                val lambda = ((bytes[2] * 256) + bytes[3]) / 32768f
+                val afr = lambda * stoichAfr
+                current.copy(
+                    lambdaRatio = lambda,
+                    commandedAfr = afr,
+                    updatedAtMs = now,
+                    rawLastResponse = raw.trim()
+                )
+            } else current
+            0x5E -> if (bytes.size >= 4) {
+                val lh = ((bytes[2] * 256) + bytes[3]) / 20f
+                current.copy(fuelRateLh = lh, updatedAtMs = now, rawLastResponse = raw.trim())
             } else current
             else -> current
         }

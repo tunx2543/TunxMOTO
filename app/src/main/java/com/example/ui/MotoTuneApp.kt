@@ -253,7 +253,6 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                             onLoadReplayCsv = viewModel::loadReplayCsv,
                             onSeekReplayIndex = viewModel::seekReplayIndex,
                             onToggleReplayPlayback = viewModel::toggleReplayPlayback,
-                            onInspectBinFile = viewModel::inspectBinFile,
                             onNotify = viewModel::notifyMessage,
                             onGoToParts = { viewModel.selectTab(MainTab.PARTS) },
                             onGoToDyno = { viewModel.selectTab(MainTab.DYNO) },

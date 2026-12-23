@@ -104,7 +104,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.domain.EcuCalibration
 import com.example.domain.EcuLoadStrategy
 import com.example.domain.EcuMapType
-import com.example.hardware.BinFileInspector
+import com.example.hardware.DataloggerEngine
 import com.example.hardware.ConnectionTransport
 import com.example.hardware.HardwareDeviceItem
 import com.example.ui.viewmodel.MotoTuneUiState
@@ -148,7 +148,6 @@ fun TuneScreen(
     onLoadReplayCsv: (String, String) -> Unit,
     onSeekReplayIndex: (Int) -> Unit,
     onToggleReplayPlayback: () -> Unit,
-    onInspectBinFile: (String, ByteArray) -> Unit,
     onNotify: (String) -> Unit,
     onGoToParts: () -> Unit,
     onGoToDyno: () -> Unit,
@@ -251,12 +250,12 @@ fun TuneScreen(
         if (uri != null) {
             runCatching {
                 val name = readDisplayName(uri, "datalog.csv")
-                val bytes = readBoundedBytes(uri, BinFileInspector.MAX_INSPECT_BYTES)
+                val bytes = readBoundedBytes(uri, DataloggerEngine.MAX_REPLAY_CSV_BYTES)
                 name to bytes
             }.onSuccess { (name, bytes) ->
                 if (bytes == null) {
                     onNotify("ไม่สามารถเปิดไฟล์ Log CSV ได้")
-                } else if (bytes.size > BinFileInspector.MAX_INSPECT_BYTES) {
+                } else if (bytes.size > DataloggerEngine.MAX_REPLAY_CSV_BYTES) {
                     onNotify("ไฟล์ Log ใหญ่เกิน 2MB กรุณาแบ่งไฟล์ก่อนเปิด")
                 } else {
                     onLoadReplayCsv(name, bytes.toString(Charsets.UTF_8))
@@ -264,36 +263,6 @@ fun TuneScreen(
             }.onFailure {
                 onNotify("อ่านไฟล์ Log CSV ไม่สำเร็จ")
             }
-        }
-    }
-
-    fun handleBinUri(uri: Uri) {
-        runCatching {
-            val name = readDisplayName(uri, "ecu_dump.bin")
-            val bytes = readBoundedBytes(uri, BinFileInspector.MAX_INSPECT_BYTES)
-            name to bytes
-        }.onSuccess { (name, bytes) ->
-            when {
-                bytes == null -> onNotify("ไม่สามารถเปิดไฟล์ .BIN ได้ กรุณาลองย้ายไฟล์ไว้ในโฟลเดอร์ Download")
-                bytes.isEmpty() -> onNotify("ไฟล์ว่างเปล่า (0 bytes) ไม่สามารถตรวจสอบได้")
-                else -> onInspectBinFile(name, bytes)
-            }
-        }.onFailure {
-            onNotify("อ่านไฟล์ .BIN ไม่สำเร็จ")
-        }
-    }
-
-    val pickBinLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) handleBinUri(uri)
-    }
-
-    val pickBinFileManagerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            result.data?.data?.let { uri -> handleBinUri(uri) }
         }
     }
 
@@ -516,33 +485,6 @@ fun TuneScreen(
                     },
                     onSeekReplay = onSeekReplayIndex,
                     onToggleReplayPlay = onToggleReplayPlayback,
-                    onPickBinFile = {
-                        pickBinLauncher.launch(arrayOf("*/*"))
-                    },
-                    onPickBinViaFileManager = {
-                        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "*/*"
-                            putExtra(
-                                Intent.EXTRA_MIME_TYPES,
-                                arrayOf(
-                                    "application/octet-stream",
-                                    "application/x-binary",
-                                    "application/macbinary",
-                                    "application/x-bin",
-                                    "*/*"
-                                )
-                            )
-                            putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-                        }
-                        runCatching {
-                            pickBinFileManagerLauncher.launch(
-                                Intent.createChooser(intent, "เลือกแอปจัดการไฟล์เพื่อเปิด .BIN")
-                            )
-                        }.onFailure {
-                            pickBinLauncher.launch(arrayOf("*/*"))
-                        }
-                    },
                     onNotify = onNotify
                 )
             }

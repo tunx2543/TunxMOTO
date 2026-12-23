@@ -96,8 +96,6 @@ fun LiveObdSection(
     onOpenReplayCsv: () -> Unit,
     onSeekReplay: (Int) -> Unit,
     onToggleReplayPlay: () -> Unit,
-    onPickBinFile: () -> Unit,
-    onPickBinViaFileManager: () -> Unit = onPickBinFile,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -362,6 +360,70 @@ fun LiveObdSection(
                     LiveGaugeTile("ความเร็วรถ", t.speedKmh?.let { "$it" } ?: "—", "km/h", TextPrimary, Modifier.weight(1f))
                 }
 
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "น้ำมัน & ส่วนผสม (Fuel / Trim)",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextSecondary
+                )
+                val stftColor = trimAccentColor(t.stftPct, StatusSafe)
+                val ltftColor = trimAccentColor(t.ltftPct, TelemetryCyan)
+                val effectiveFuelRate = t.fuelRateLh ?: t.estimatedFuelRateLh
+                val fuelRateUnit = when {
+                    t.fuelRateLh != null -> "L/h (ECU)"
+                    t.estimatedFuelRateLh != null -> "L/h (คำนวณ)"
+                    else -> "L/h"
+                }
+                val afrUnit = t.lambdaRatio?.let { String.format("λ%.2f", it) } ?: "AFR"
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiveGaugeTile(
+                        "ชดเชยสั้น STFT (0106)",
+                        t.stftPct?.let { String.format("%+.1f", it) } ?: "—",
+                        "%",
+                        stftColor,
+                        Modifier.weight(1f)
+                    )
+                    LiveGaugeTile(
+                        "ชดเชยยาว LTFT (0107)",
+                        t.ltftPct?.let { String.format("%+.1f", it) } ?: "—",
+                        "%",
+                        ltftColor,
+                        Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiveGaugeTile(
+                        "ส่วนผสม AFR (0144)",
+                        t.commandedAfr?.let { String.format("%.1f", it) } ?: "—",
+                        afrUnit,
+                        RacingOrange,
+                        Modifier.weight(1f)
+                    )
+                    LiveGaugeTile(
+                        "เซ็นเซอร์ O2 (0114)",
+                        t.o2Volts?.let { String.format("%.2f", it) } ?: "—",
+                        "V",
+                        StatusInfo,
+                        Modifier.weight(1f)
+                    )
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiveGaugeTile(
+                        "อัตราใช้น้ำมัน",
+                        effectiveFuelRate?.let { String.format("%.2f", it) } ?: "—",
+                        fuelRateUnit,
+                        StatusWarning,
+                        Modifier.weight(1f)
+                    )
+                    LiveGaugeTile(
+                        "ประหยัดน้ำมันสด",
+                        t.estimatedKmPerL?.let { String.format("%.1f", it) } ?: "—",
+                        "km/L",
+                        StatusSafe,
+                        Modifier.weight(1f)
+                    )
+                }
+
                 if (session.connectionState != ConnectionState.CONNECTED) {
                     Text(
                         text = "* แสดง \"—\" เนื่องจากยังไม่ได้ต่อสาย/อแดปเตอร์กับรถจริง (แอพนี้ไม่สร้างข้อมูลปลอมแทนค่าเซ็นเซอร์จริง)",
@@ -369,6 +431,11 @@ fun LiveObdSection(
                         color = TextMuted
                     )
                 }
+                Text(
+                    text = "หมายเหตุ: STFT / LTFT / AFR / อัตราใช้น้ำมัน ขึ้นอยู่กับ PID ที่กล่อง ECU รถรองรับ (0106, 0107, 0144, 015E) — หากไม่มี 015E แอพจะคำนวณ L/h และ km/L จาก RPM/MAP/IAT และซีซีจริง (รถปลั๊ก K-Line 4-pin ส่วนใหญ่ไม่รองรับ ELM327 มาตรฐาน)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
             }
         }
 
@@ -523,7 +590,7 @@ fun LiveObdSection(
             }
         }
 
-        // 4.5 Live Datalogger + CSV Replay + Read-Only .BIN Inspector
+        // 4.5 Live Datalogger + CSV Replay
         DataloggerCard(
             session = session,
             onToggleRecording = onToggleLogRecording,
@@ -532,12 +599,6 @@ fun LiveObdSection(
             onOpenReplayCsv = onOpenReplayCsv,
             onSeekReplay = onSeekReplay,
             onToggleReplayPlay = onToggleReplayPlay
-        )
-
-        BinInspectorCard(
-            session = session,
-            onPickBinFile = onPickBinFile,
-            onPickBinViaFileManager = onPickBinViaFileManager
         )
 
         // 5. Pinout Wiring Guides
@@ -625,6 +686,15 @@ fun LiveObdSection(
                 )
             }
         }
+    }
+}
+
+private fun trimAccentColor(value: Float?, normalColor: Color): Color {
+    val absVal = kotlin.math.abs(value ?: return normalColor)
+    return when {
+        absVal >= 10f -> StatusCritical
+        absVal >= 5f -> StatusWarning
+        else -> normalColor
     }
 }
 

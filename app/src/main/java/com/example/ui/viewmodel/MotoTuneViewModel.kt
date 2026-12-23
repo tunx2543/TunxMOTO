@@ -609,14 +609,27 @@ class MotoTuneViewModel(
         }
         _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = true)) }
         obdPollJob = viewModelScope.launch {
-            val pids = listOf("010C", "0111", "0105", "010F", "010B", "010D", "010E", "0142", "0114")
+            val pids = listOf(
+                "010C", "0111", "0105", "010F", "010B", "010D", "010E",
+                "0142", "0114", "0106", "0107", "0144", "015E"
+            )
             while (isActive && client.isConnected()) {
                 for (pid in pids) {
                     if (!isActive) break
                     val raw = client.queryMode01(pid)
                     if (raw.isNotBlank()) {
                         _uiState.update { s ->
-                            val nextTel = ObdProtocols.applyMode01Response(s.liveDiagnostic.telemetry, raw)
+                            val stoichAfr = s.config.fuelType.stoichAfr
+                            val parsedTel = ObdProtocols.applyMode01Response(
+                                current = s.liveDiagnostic.telemetry,
+                                raw = raw,
+                                stoichAfr = stoichAfr
+                            )
+                            val nextTel = com.example.hardware.DataloggerEngine.enrichFuelMetrics(
+                                telemetry = parsedTel,
+                                displacementCc = s.simulation.displacementCc,
+                                stoichAfr = stoichAfr
+                            )
                             val nextGate = com.example.hardware.DataloggerEngine.evaluateSafetyGate(nextTel, isConnected = true)
                             val nextFrames = if (s.liveDiagnostic.isRecordingLog && nextTel.hasAnyData) {
                                 val elapsed = ((System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)) / 1000f
@@ -630,7 +643,12 @@ class MotoTuneViewModel(
                                     speedKmh = nextTel.speedKmh,
                                     timingDeg = nextTel.timingAdvanceDeg,
                                     batteryVolts = nextTel.batteryVolts,
-                                    o2Volts = nextTel.o2Volts
+                                    o2Volts = nextTel.o2Volts,
+                                    stftPct = nextTel.stftPct,
+                                    ltftPct = nextTel.ltftPct,
+                                    afr = nextTel.commandedAfr,
+                                    fuelRateLh = nextTel.fuelRateLh ?: nextTel.estimatedFuelRateLh,
+                                    kmPerL = nextTel.estimatedKmPerL
                                 )
                                 (s.liveDiagnostic.recordedFrames + frame).takeLast(1200)
                             } else s.liveDiagnostic.recordedFrames
@@ -716,16 +734,6 @@ class MotoTuneViewModel(
             }
             _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isReplaying = false)) }
         }
-    }
-
-    fun inspectBinFile(fileName: String, rawBytes: ByteArray) {
-        if (rawBytes.size > com.example.hardware.BinFileInspector.MAX_INSPECT_BYTES) {
-            emitMessage("ไฟล์ใหญ่เกิน 2MB กรุณาเลือกไฟล์ ROM กล่อง ECU (64KB–1MB)")
-            return
-        }
-        val result = com.example.hardware.BinFileInspector.inspect(fileName, rawBytes)
-        _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(binInspection = result)) }
-        emitMessage("ตรวจสอบไฟล์ $fileName เรียบร้อย (CRC-32: ${result.crc32Hex})")
     }
 
     fun readDtcCodes() {
