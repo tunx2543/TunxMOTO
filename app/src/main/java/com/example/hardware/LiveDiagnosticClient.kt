@@ -218,6 +218,48 @@ class LiveDiagnosticClient(private val context: Context) {
         snapshot.copy(rawSummary = rawParts.joinToString(" | ").take(320))
     }
 
+    suspend fun detectSupportedPids(): Set<Int> = withContext(Dispatchers.IO) {
+        val found = mutableSetOf<Int>()
+        for (cmd in listOf("0100", "0120", "0140")) {
+            val raw = sendAndRead(cmd, 500L)
+            if (raw.isNotBlank()) {
+                found.addAll(ObdProtocols.parseSupportedPids(raw))
+            }
+        }
+        found
+    }
+
+    suspend fun readPendingDtcCodes(): List<DtcCode> = withContext(Dispatchers.IO) {
+        val raw = sendAndRead("07", 700L)
+        ObdProtocols.parseDtcResponseForMode(raw, 0x47)
+    }
+
+    suspend fun readPermanentDtcCodes(): List<DtcCode> = withContext(Dispatchers.IO) {
+        val raw = sendAndRead("0A", 700L)
+        ObdProtocols.parseDtcResponseForMode(raw, 0x4A)
+    }
+
+    suspend fun readReadinessInfo(): ReadinessInfo = withContext(Dispatchers.IO) {
+        var info = ReadinessInfo()
+        val r01 = sendAndRead("0101", 500L)
+        if (r01.isNotBlank()) info = ObdProtocols.parseReadiness0101(info, r01)
+        val r31 = sendAndRead("0131", 450L)
+        if (r31.isNotBlank()) info = ObdProtocols.applyDistance0121Or0131(info, r31)
+        val r21 = sendAndRead("0121", 450L)
+        if (r21.isNotBlank()) info = ObdProtocols.applyDistance0121Or0131(info, r21)
+        info
+    }
+
+    suspend fun readVehicleInfo(): VehicleInfo = withContext(Dispatchers.IO) {
+        val vinRaw = sendAndRead("0902", 900L)
+        val calRaw = sendAndRead("0904", 900L)
+        VehicleInfo(
+            vin = if (vinRaw.isNotBlank()) ObdProtocols.parseMode09Ascii(vinRaw, 0x02) else null,
+            calibrationId = if (calRaw.isNotBlank()) ObdProtocols.parseMode09Ascii(calRaw, 0x04) else null,
+            rawSummary = listOf(vinRaw, calRaw).filter { it.isNotBlank() }.joinToString(" | ").take(240)
+        )
+    }
+
     suspend fun sendHondaKlineInit(onLog: (String) -> Unit): Result<String> =
         withContext(Dispatchers.IO) {
             val conn = usbConnection

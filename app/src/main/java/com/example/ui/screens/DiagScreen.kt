@@ -137,6 +137,13 @@ fun DiagScreen(
     onStopBatteryTest: () -> Unit,
     onResetBatteryTest: () -> Unit,
     onReadFreezeFrame: () -> Unit,
+    onReadExtendedDtcs: () -> Unit,
+    onReadReadiness: () -> Unit,
+    onReadVehicleInfo: () -> Unit,
+    onScanSupportedPids: () -> Unit,
+    onArmAccelTimer: () -> Unit,
+    onResetAccelTimer: () -> Unit,
+    onOpenXray: () -> Unit,
     onBuildDiagnosticReport: () -> String,
     onNotify: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -237,6 +244,12 @@ fun DiagScreen(
                     }
                     item { CompactSafetyStrip(session = session) }
                     item {
+                        TrimWatchBanner(
+                            session = session,
+                            onOpenXray = onOpenXray
+                        )
+                    }
+                    item {
                         // Primary vs Secondary Action Row — strictly 1 bright orange primary action
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -281,6 +294,7 @@ fun DiagScreen(
                         DiagChecksContent(
                             session = session,
                             onReadDtc = onReadDtc,
+                            onReadExtendedDtcs = onReadExtendedDtcs,
                             onClearDtc = onClearDtc,
                             onShareReport = shareReport,
                             onStartTpsSweep = onStartTpsSweep,
@@ -289,7 +303,10 @@ fun DiagScreen(
                             onStartBatteryTest = onStartBatteryTest,
                             onStopBatteryTest = onStopBatteryTest,
                             onResetBatteryTest = onResetBatteryTest,
-                            onReadFreezeFrame = onReadFreezeFrame
+                            onReadFreezeFrame = onReadFreezeFrame,
+                            onReadReadiness = onReadReadiness,
+                            onArmAccelTimer = onArmAccelTimer,
+                            onResetAccelTimer = onResetAccelTimer
                         )
                     }
                 }
@@ -298,6 +315,8 @@ fun DiagScreen(
                     item {
                         DiagToolsContent(
                             session = session,
+                            onReadVehicleInfo = onReadVehicleInfo,
+                            onScanSupportedPids = onScanSupportedPids,
                             onSendHondaInit = onSendHondaInit,
                             onToggleLogRecording = onToggleLogRecording,
                             onClearRecordedLog = onClearRecordedLog,
@@ -543,6 +562,13 @@ private fun CompactSafetyStrip(session: DiagnosticSessionState) {
     }
 }
 
+private data class AdvTelemetryTile(
+    val label: String,
+    val value: String,
+    val unit: String,
+    val accent: Color
+)
+
 @Composable
 private fun LiveTelemetryEssentialCard(session: DiagnosticSessionState) {
     val t = session.telemetry
@@ -559,7 +585,14 @@ private fun LiveTelemetryEssentialCard(session: DiagnosticSessionState) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("ค่าหลักจากกล่อง (Mode 01)", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
-                if (session.connectionState != ConnectionState.CONNECTED) {
+                if (session.pidsDetected && session.supportedPids.isNotEmpty()) {
+                    Text(
+                        text = "รองรับ ${session.supportedPids.size} PID",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.sp,
+                        color = StatusSafe
+                    )
+                } else if (session.connectionState != ConnectionState.CONNECTED) {
                     Text("รอเชื่อมต่อ", style = MaterialTheme.typography.labelSmall, color = TextMuted)
                 }
             }
@@ -577,43 +610,61 @@ private fun LiveTelemetryEssentialCard(session: DiagnosticSessionState) {
                 CleanGaugeTile("แรงดัน MAP", t.mapKpa?.toString() ?: "—", "kPa", TelemetryCyan, Modifier.weight(1f))
             }
 
-            // Quiet toggle for advanced fuel/trim PIDs so screen stays calm
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ChassisSurfaceHigh)
-                    .clickable { showFuelTrim = !showFuelTrim }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("น้ำมัน / AFR / STFT / LTFT / O2", style = MaterialTheme.typography.labelLarge, color = TextSecondary)
-                Icon(
-                    if (showFuelTrim) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = TextMuted,
-                    modifier = Modifier.size(18.dp)
-                )
+            val filterBySupported = session.pidsDetected && session.supportedPids.isNotEmpty()
+            fun supports(pid: Int): Boolean = !filterBySupported || pid in session.supportedPids
+
+            val advTiles = buildList {
+                if (supports(0x06)) add(AdvTelemetryTile("STFT (0106)", t.stftPct?.let { String.format("%+.1f", it) } ?: "—", "%", StatusSafe))
+                if (supports(0x07)) add(AdvTelemetryTile("LTFT (0107)", t.ltftPct?.let { String.format("%+.1f", it) } ?: "—", "%", TelemetryCyan))
+                if (supports(0x44)) add(AdvTelemetryTile("AFR (0144)", t.commandedAfr?.let { String.format("%.1f", it) } ?: "—", t.lambdaRatio?.let { String.format("λ%.2f", it) } ?: "AFR", RacingOrange))
+                if (supports(0x14)) add(AdvTelemetryTile("O2 (0114)", t.o2Volts?.let { String.format("%.2f", it) } ?: "—", "V", StatusInfo))
+                if (supports(0x5E) || effectiveFuelRate != null || !filterBySupported) {
+                    add(AdvTelemetryTile("อัตราใช้", effectiveFuelRate?.let { String.format("%.2f", it) } ?: "—", fuelUnit, StatusWarning))
+                }
+                if (t.estimatedKmPerL != null || !filterBySupported) {
+                    add(AdvTelemetryTile("ประหยัดสด", t.estimatedKmPerL?.let { String.format("%.1f", it) } ?: "—", "km/L", StatusSafe))
+                }
+                if (supports(0x0F)) add(AdvTelemetryTile("ไอดี IAT", t.iatC?.let { String.format("%.0f", it) } ?: "—", "°C", StatusInfo))
+                if (supports(0x0E)) add(AdvTelemetryTile("องศาไฟ", t.timingAdvanceDeg?.let { String.format("%.1f", it) } ?: "—", "°BTDC", RacingOrange))
             }
 
-            AnimatedVisibility(visible = showFuelTrim) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CleanGaugeTile("STFT (0106)", t.stftPct?.let { String.format("%+.1f", it) } ?: "—", "%", StatusSafe, Modifier.weight(1f))
-                        CleanGaugeTile("LTFT (0107)", t.ltftPct?.let { String.format("%+.1f", it) } ?: "—", "%", TelemetryCyan, Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CleanGaugeTile("AFR (0144)", t.commandedAfr?.let { String.format("%.1f", it) } ?: "—", t.lambdaRatio?.let { String.format("λ%.2f", it) } ?: "AFR", RacingOrange, Modifier.weight(1f))
-                        CleanGaugeTile("O2 (0114)", t.o2Volts?.let { String.format("%.2f", it) } ?: "—", "V", StatusInfo, Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CleanGaugeTile("อัตราใช้", effectiveFuelRate?.let { String.format("%.2f", it) } ?: "—", fuelUnit, StatusWarning, Modifier.weight(1f))
-                        CleanGaugeTile("ประหยัดสด", t.estimatedKmPerL?.let { String.format("%.1f", it) } ?: "—", "km/L", StatusSafe, Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CleanGaugeTile("ไอดี IAT", t.iatC?.let { String.format("%.0f", it) } ?: "—", "°C", StatusInfo, Modifier.weight(1f))
-                        CleanGaugeTile("องศาไฟ", t.timingAdvanceDeg?.let { String.format("%.1f", it) } ?: "—", "°BTDC", RacingOrange, Modifier.weight(1f))
+            if (advTiles.isNotEmpty()) {
+                // Quiet toggle for advanced fuel/trim PIDs so screen stays calm
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ChassisSurfaceHigh)
+                        .clickable { showFuelTrim = !showFuelTrim }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (filterBySupported) "ค่าขั้นสูงที่รถรองรับ (${advTiles.size})" else "น้ำมัน / AFR / STFT / LTFT / O2",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextSecondary
+                    )
+                    Icon(
+                        if (showFuelTrim) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = showFuelTrim) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        advTiles.chunked(2).forEach { pair ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { tile ->
+                                    CleanGaugeTile(tile.label, tile.value, tile.unit, tile.accent, Modifier.weight(1f))
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -625,6 +676,7 @@ private fun LiveTelemetryEssentialCard(session: DiagnosticSessionState) {
 private fun DiagChecksContent(
     session: DiagnosticSessionState,
     onReadDtc: () -> Unit,
+    onReadExtendedDtcs: () -> Unit,
     onClearDtc: () -> Unit,
     onShareReport: () -> Unit,
     onStartTpsSweep: () -> Unit,
@@ -633,15 +685,28 @@ private fun DiagChecksContent(
     onStartBatteryTest: () -> Unit,
     onStopBatteryTest: () -> Unit,
     onResetBatteryTest: () -> Unit,
-    onReadFreezeFrame: () -> Unit
+    onReadFreezeFrame: () -> Unit,
+    onReadReadiness: () -> Unit,
+    onArmAccelTimer: () -> Unit,
+    onResetAccelTimer: () -> Unit
 ) {
     var openCard by remember { mutableStateOf("dtc") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // 1. DTC Codes
+        // 1. DTC Codes (Mode 03 + Pending 07 + Permanent 0A)
+        val extraDtcCount = session.pendingDtcCodes.size + session.permanentDtcCodes.size
+        val dtcBadge = when {
+            session.dtcCodes.isEmpty() && extraDtcCount == 0 -> "0 โค้ด"
+            extraDtcCount > 0 -> "${session.dtcCodes.size}+$extraDtcCount โค้ด"
+            else -> "${session.dtcCodes.size} โค้ด"
+        }
         CompactExpandCard(
-            title = "โค้ดไฟโชว์ (DTC / MIL)",
-            badgeText = if (session.dtcCodes.isEmpty()) "0 โค้ด" else "${session.dtcCodes.size} โค้ด",
-            badgeColor = if (session.dtcCodes.isEmpty()) StatusSafe else StatusCritical,
+            title = "โค้ดไฟโชว์ (DTC 03/07/0A)",
+            badgeText = dtcBadge,
+            badgeColor = when {
+                session.dtcCodes.isNotEmpty() -> StatusCritical
+                extraDtcCount > 0 -> StatusWarning
+                else -> StatusSafe
+            },
             icon = Icons.Rounded.ErrorOutline,
             expanded = openCard == "dtc",
             onToggle = { openCard = if (openCard == "dtc") "" else "dtc" },
@@ -653,18 +718,21 @@ private fun DiagChecksContent(
                     enabled = session.connectionState == ConnectionState.CONNECTED,
                     colors = ButtonDefaults.buttonColors(containerColor = RacingOrange),
                     modifier = Modifier.weight(1f).height(48.dp).testTag("obd_read_dtc_btn")
-                ) { Text("อ่านโค้ด (03)", maxLines = 1) }
+                ) { Text("อ่าน 03", maxLines = 1) }
+                OutlinedButton(
+                    onClick = onReadExtendedDtcs,
+                    enabled = session.connectionState == ConnectionState.CONNECTED,
+                    modifier = Modifier.weight(1f).height(48.dp).testTag("obd_read_ext_dtc_btn")
+                ) { Text("อ่าน 07/0A", maxLines = 1) }
                 OutlinedButton(
                     onClick = onClearDtc,
                     enabled = session.connectionState == ConnectionState.CONNECTED && !session.safetyGate.blockWriteActions,
                     modifier = Modifier.height(48.dp).testTag("obd_clear_dtc_btn")
                 ) {
                     Icon(Icons.Rounded.DeleteForever, contentDescription = "ลบโค้ด", modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("ลบ")
                 }
             }
-            if (session.dtcCodes.isEmpty()) {
+            if (session.dtcCodes.isEmpty() && extraDtcCount == 0) {
                 Text(
                     text = if (session.connectionState == ConnectionState.CONNECTED) "ไม่พบโค้ดผิดปกติ" else "ต่ออแดปเตอร์ OBD2 ก่อนกดอ่านโค้ดจริง",
                     style = MaterialTheme.typography.bodySmall,
@@ -681,6 +749,38 @@ private fun DiagChecksContent(
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("${dtc.code}${dtc.milBlink?.let { " · $it" } ?: ""} — ${dtc.titleTh}", style = MaterialTheme.typography.labelLarge, color = StatusCritical)
                             Text(dtc.causeHintTh, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        }
+                    }
+                }
+                if (session.pendingDtcCodes.isNotEmpty()) {
+                    Text("Pending (Mode 07 — กำลังจะเกิด)", style = MaterialTheme.typography.labelSmall, color = StatusWarning)
+                    session.pendingDtcCodes.forEach { dtc ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = StatusWarningBg,
+                            border = BorderStroke(1.dp, StatusWarning.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("${dtc.code} — ${dtc.titleTh}", style = MaterialTheme.typography.labelLarge, color = StatusWarning)
+                                Text(dtc.causeHintTh, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
+                        }
+                    }
+                }
+                if (session.permanentDtcCodes.isNotEmpty()) {
+                    Text("Permanent (Mode 0A — ลบไม่ได้จนกว่ารถหายเสีย)", style = MaterialTheme.typography.labelSmall, color = StatusInfo)
+                    session.permanentDtcCodes.forEach { dtc ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = ChassisSurfaceHigh,
+                            border = BorderStroke(1.dp, StatusInfo.copy(alpha = 0.5f))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("${dtc.code} — ${dtc.titleTh}", style = MaterialTheme.typography.labelLarge, color = StatusInfo)
+                                Text(dtc.causeHintTh, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                            }
                         }
                     }
                 }
@@ -755,6 +855,49 @@ private fun DiagChecksContent(
             )
         }
 
+        // 5. Used-Bike Readiness Check (0101 / 0131 / 0121)
+        val readBadgeColor = when {
+            !session.readiness.hasData -> TelemetryCyan
+            session.readiness.milOn -> StatusCritical
+            session.readiness.isSuspicious -> StatusWarning
+            else -> StatusSafe
+        }
+        CompactExpandCard(
+            title = "เช็ครถมือสอง (0101 / 0131)",
+            badgeText = if (session.readiness.hasData) {
+                session.readiness.distanceSinceClearKm?.let { "${it} กม." } ?: if (session.readiness.isSuspicious) "ระวัง!" else "พร้อม"
+            } else "รอเช็ค",
+            badgeColor = readBadgeColor,
+            icon = Icons.Rounded.VerifiedUser,
+            expanded = openCard == "readiness",
+            onToggle = { openCard = if (openCard == "readiness") "" else "readiness" },
+            testTag = "check_card_readiness"
+        ) {
+            ReadinessUsedBikeContent(
+                session = session,
+                onReadReadiness = onReadReadiness
+            )
+        }
+
+        // 6. OBD Speed Acceleration Timer (010D)
+        val accelBadge = session.accelTimer.time0To60Sec?.let { String.format("0-60: %.2fs", it) }
+            ?: if (session.accelTimer.isActive) "ทำงานอยู่" else "0–100 km/h"
+        CompactExpandCard(
+            title = "จับเวลาอัตราเร่ง OBD (010D)",
+            badgeText = accelBadge,
+            badgeColor = if (session.accelTimer.isActive) RacingOrange else TelemetryCyan,
+            icon = Icons.Rounded.Speed,
+            expanded = openCard == "accel",
+            onToggle = { openCard = if (openCard == "accel") "" else "accel" },
+            testTag = "check_card_accel"
+        ) {
+            ObdAccelTimerContent(
+                session = session,
+                onArmTimer = onArmAccelTimer,
+                onResetTimer = onResetAccelTimer
+            )
+        }
+
         // Quick Share Diagnostic Report Strip
         OutlinedButton(
             onClick = onShareReport,
@@ -770,6 +913,8 @@ private fun DiagChecksContent(
 @Composable
 private fun DiagToolsContent(
     session: DiagnosticSessionState,
+    onReadVehicleInfo: () -> Unit,
+    onScanSupportedPids: () -> Unit,
     onSendHondaInit: () -> Unit,
     onToggleLogRecording: () -> Unit,
     onClearRecordedLog: () -> Unit,
@@ -778,10 +923,26 @@ private fun DiagToolsContent(
     onSeekReplay: (Int) -> Unit,
     onToggleReplayPlay: () -> Unit
 ) {
-    var openTool by remember { mutableStateOf("logger") }
+    var openTool by remember { mutableStateOf("mode09") }
     var selectedTableId by remember { mutableIntStateOf(0x17) }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        CompactExpandCard(
+            title = "ข้อมูลกล่อง ECU (Mode 09)",
+            badgeText = session.vehicleInfo.vin?.takeLast(6)?.let { "VIN …$it" }
+                ?: if (session.pidsDetected) "${session.supportedPids.size} PID" else "VIN / CalID",
+            badgeColor = if (session.vehicleInfo.hasData) StatusSafe else TelemetryCyan,
+            icon = Icons.Rounded.Memory,
+            expanded = openTool == "mode09",
+            onToggle = { openTool = if (openTool == "mode09") "" else "mode09" },
+            testTag = "tool_card_mode09"
+        ) {
+            VehicleInfoMode09Content(
+                session = session,
+                onReadVehicleInfo = onReadVehicleInfo,
+                onScanSupportedPids = onScanSupportedPids
+            )
+        }
         CompactExpandCard(
             title = "Datalogger & Replay CSV",
             badgeText = "${session.recordedFrames.size} เฟรม",

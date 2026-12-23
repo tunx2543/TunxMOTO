@@ -294,6 +294,13 @@ fun MotoTuneApp(viewModel: MotoTuneViewModel) {
                                 onStopBatteryTest = viewModel::stopBatteryTest,
                                 onResetBatteryTest = viewModel::resetBatteryTest,
                                 onReadFreezeFrame = viewModel::readFreezeFrame,
+                                onReadExtendedDtcs = viewModel::readExtendedDtcs,
+                                onReadReadiness = viewModel::readReadinessInfo,
+                                onReadVehicleInfo = viewModel::readVehicleInfo,
+                                onScanSupportedPids = viewModel::scanSupportedPids,
+                                onArmAccelTimer = viewModel::armObdAccelTimer,
+                                onResetAccelTimer = viewModel::resetObdAccelTimer,
+                                onOpenXray = { viewModel.selectTab(MainTab.XRAY) },
                                 onBuildDiagnosticReport = viewModel::buildShareableDiagnosticReport,
                                 onNotify = viewModel::notifyMessage,
                                 modifier = contentModifier

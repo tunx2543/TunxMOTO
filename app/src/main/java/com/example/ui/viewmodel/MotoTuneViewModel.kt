@@ -587,6 +587,21 @@ class MotoTuneViewModel(
                     )
                 }
                 emitMessage("เชื่อมต่อ ${device.name} สำเร็จ!")
+                // Auto-detect supported PIDs (0100 / 0120 / 0140) right after connecting
+                runCatching {
+                    val found = client.detectSupportedPids()
+                    if (found.isNotEmpty()) {
+                        _uiState.update { s ->
+                            s.copy(
+                                liveDiagnostic = s.liveDiagnostic.copy(
+                                    supportedPids = found,
+                                    pidsDetected = true,
+                                    protocolLog = (s.liveDiagnostic.protocolLog + "PID Scan → รองรับ ${found.size} PID").takeLast(12)
+                                )
+                            )
+                        }
+                    }
+                }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -617,6 +632,14 @@ class MotoTuneViewModel(
                     tpsSweep = com.example.hardware.TpsSweepState(),
                     batteryTest = com.example.hardware.BatteryTestState(),
                     coolingTracker = com.example.hardware.CoolingFanTrackerState(),
+                    supportedPids = emptySet(),
+                    pidsDetected = false,
+                    pendingDtcCodes = emptyList(),
+                    permanentDtcCodes = emptyList(),
+                    readiness = com.example.hardware.ReadinessInfo(),
+                    vehicleInfo = com.example.hardware.VehicleInfo(),
+                    trimWatch = com.example.hardware.TrimWatchState(),
+                    accelTimer = com.example.hardware.ObdAccelTimerState(),
                     statusMessage = "ตัดการเชื่อมต่อแล้ว"
                 )
             )
@@ -651,19 +674,30 @@ class MotoTuneViewModel(
         }
         _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = true)) }
         obdPollJob = viewModelScope.launch {
-            val pids = listOf(
-                "010C", "0111", "0105", "010F", "010B", "010D", "010E",
-                "0142", "0114", "0106", "0107", "0144", "015E"
+            val allPids = listOf(
+                "010C" to 0x0C, "0111" to 0x11, "0105" to 0x05, "010F" to 0x0F,
+                "010B" to 0x0B, "010D" to 0x0D, "010E" to 0x0E, "0142" to 0x42,
+                "0114" to 0x14, "0106" to 0x06, "0107" to 0x07, "0144" to 0x44,
+                "015E" to 0x5E
             )
             var pidIndex = 0
             while (isActive && client.isConnected()) {
-                val fastTpsMode = _uiState.value.liveDiagnostic.tpsSweep.isRecording
-                val fastBatteryMode = _uiState.value.liveDiagnostic.batteryTest.isRecording
+                val diagNow = _uiState.value.liveDiagnostic
+                val fastTpsMode = diagNow.tpsSweep.isRecording
+                val fastBatteryMode = diagNow.batteryTest.isRecording
+                val fastAccelMode = diagNow.accelTimer.isActive
+                val activePids = if (diagNow.pidsDetected && diagNow.supportedPids.isNotEmpty()) {
+                    allPids.filter { it.second in diagNow.supportedPids }.map { it.first }
+                        .ifEmpty { allPids.map { it.first } }
+                } else {
+                    allPids.map { it.first }
+                }
                 val pid = when {
                     fastTpsMode -> "0111"
                     fastBatteryMode -> "0142"
+                    fastAccelMode -> "010D"
                     else -> {
-                        val p = pids[pidIndex % pids.size]
+                        val p = activePids[pidIndex % activePids.size]
                         pidIndex++
                         p
                     }
@@ -707,6 +741,26 @@ class MotoTuneViewModel(
                         } else {
                             s.liveDiagnostic.coolingTracker
                         }
+                        val nextTrimWatch = if (pid == "0106" || pid == "0107" || pid == "0114") {
+                            com.example.hardware.ObdAdvancedEngine.updateTrimWatch(
+                                current = s.liveDiagnostic.trimWatch,
+                                stftPct = nextTel.stftPct,
+                                ltftPct = nextTel.ltftPct,
+                                o2Volts = nextTel.o2Volts,
+                                rpm = nextTel.rpm
+                            )
+                        } else {
+                            s.liveDiagnostic.trimWatch
+                        }
+                        val nextAccel = if (pid == "010D" && nextTel.speedKmh != null) {
+                            com.example.hardware.ObdAdvancedEngine.onAccelSpeedSample(
+                                current = s.liveDiagnostic.accelTimer,
+                                speedKmh = nextTel.speedKmh,
+                                nowMs = System.currentTimeMillis()
+                            )
+                        } else {
+                            s.liveDiagnostic.accelTimer
+                        }
                         val nextFrames = if (s.liveDiagnostic.isRecordingLog && nextTel.hasAnyData) {
                             val elapsed = ((System.currentTimeMillis() - recordStartMs).coerceAtLeast(0L)) / 1000f
                             val frame = com.example.hardware.DataLogFrame(
@@ -735,12 +789,14 @@ class MotoTuneViewModel(
                                 tpsSweep = nextSweep,
                                 batteryTest = nextBattery,
                                 coolingTracker = nextCooling,
+                                trimWatch = nextTrimWatch,
+                                accelTimer = nextAccel,
                                 recordedFrames = nextFrames
                             )
                         )
                     }
                 }
-                delay(if (fastTpsMode || fastBatteryMode) 75L else 120L)
+                delay(if (fastTpsMode || fastBatteryMode || fastAccelMode) 75L else 120L)
             }
             _uiState.update { it.copy(liveDiagnostic = it.liveDiagnostic.copy(isPolling = false)) }
         }
@@ -981,14 +1037,139 @@ class MotoTuneViewModel(
                     s.copy(
                         liveDiagnostic = s.liveDiagnostic.copy(
                             dtcCodes = emptyList(),
+                            pendingDtcCodes = emptyList(),
                             protocolLog = (s.liveDiagnostic.protocolLog + "DTC Clear ← $raw").takeLast(12)
                         )
                     )
                 }
-                emitMessage("ส่งคำสั่งลบโค้ดเสีย (Mode 04) แล้ว")
+                emitMessage("ส่งคำสั่งลบโค้ดเสีย (Mode 04) แล้ว (โค้ด Permanent 0A จะหายหลังวิ่งครบเงื่อนไข ECU)")
             }.onFailure { err ->
                 emitMessage(err.message ?: "ลบโค้ดไม่สำเร็จ")
             }
+        }
+    }
+
+    fun scanSupportedPids() {
+        val client = diagnosticClient ?: return
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนสแกน PID ที่รองรับ")
+            return
+        }
+        viewModelScope.launch {
+            val found = client.detectSupportedPids()
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        supportedPids = found,
+                        pidsDetected = true,
+                        protocolLog = (s.liveDiagnostic.protocolLog + "PID Scan (0100/20/40) → ${found.size} PID").takeLast(12)
+                    )
+                )
+            }
+            emitMessage(
+                if (found.isEmpty()) "กล่อง ECU ไม่ตอบกลับรายการ PID ที่รองรับ"
+                else "สแกนพบ PID ที่รถรองรับ ${found.size} รายการ"
+            )
+        }
+    }
+
+    fun readExtendedDtcs() {
+        val client = diagnosticClient ?: return
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่านโค้ด 07 / 0A")
+            return
+        }
+        viewModelScope.launch {
+            val confirmed = client.readDtcCodes()
+            val pending = client.readPendingDtcCodes()
+            val permanent = client.readPermanentDtcCodes()
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        dtcCodes = confirmed,
+                        pendingDtcCodes = pending,
+                        permanentDtcCodes = permanent,
+                        protocolLog = (s.liveDiagnostic.protocolLog +
+                            "DTC 03/07/0A → ${confirmed.size}/${pending.size}/${permanent.size}").takeLast(12)
+                    )
+                )
+            }
+            emitMessage("อ่านโค้ดครบ: ปัจจุบัน ${confirmed.size} · Pending ${pending.size} · Permanent ${permanent.size}")
+        }
+    }
+
+    fun readReadinessInfo() {
+        val client = diagnosticClient ?: return
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่านสถานะเช็ครถมือสอง")
+            return
+        }
+        viewModelScope.launch {
+            val info = client.readReadinessInfo()
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        readiness = info,
+                        protocolLog = (s.liveDiagnostic.protocolLog + "Readiness 0101/0131 → ${info.verdictTh}").takeLast(12)
+                    )
+                )
+            }
+            emitMessage("เช็ครถมือสอง: ${info.verdictTh}")
+        }
+    }
+
+    fun readVehicleInfo() {
+        val client = diagnosticClient ?: return
+        if (!client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนอ่านข้อมูลกล่อง ECU")
+            return
+        }
+        viewModelScope.launch {
+            val info = client.readVehicleInfo()
+            _uiState.update { s ->
+                s.copy(
+                    liveDiagnostic = s.liveDiagnostic.copy(
+                        vehicleInfo = info,
+                        protocolLog = (s.liveDiagnostic.protocolLog +
+                            "Mode 09 → VIN:${info.vin ?: "—"} CalID:${info.calibrationId ?: "—"}").takeLast(12)
+                    )
+                )
+            }
+            emitMessage(
+                if (info.hasData) "อ่านข้อมูลกล่อง ECU (Mode 09) สำเร็จ"
+                else "กล่อง ECU รุ่นนี้ไม่ส่งค่า VIN / Cal ID ผ่าน Mode 09"
+            )
+        }
+    }
+
+    fun armObdAccelTimer() {
+        val client = diagnosticClient
+        if (client == null || !client.isConnected()) {
+            emitMessage("กรุณาเชื่อมต่ออแดปเตอร์ OBD2 ก่อนตั้งเวลาจับอัตราเร่ง")
+            return
+        }
+        _uiState.update { s ->
+            s.copy(
+                liveDiagnostic = s.liveDiagnostic.copy(
+                    accelTimer = com.example.hardware.ObdAccelTimerState(
+                        phase = com.example.hardware.AccelTimerPhase.ARMED
+                    )
+                )
+            )
+        }
+        if (!_uiState.value.liveDiagnostic.isPolling) {
+            toggleObdPolling()
+        }
+        emitMessage("ตั้งเวลาจับอัตราเร่งแล้ว — ออกตัวเมื่อพร้อม (เริ่มจับอัตโนมัติเกิน 2 km/h)")
+    }
+
+    fun resetObdAccelTimer() {
+        _uiState.update { s ->
+            s.copy(
+                liveDiagnostic = s.liveDiagnostic.copy(
+                    accelTimer = com.example.hardware.ObdAccelTimerState()
+                )
+            )
         }
     }
 

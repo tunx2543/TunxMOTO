@@ -110,5 +110,13 @@ data class DiagnosticSessionState(
     val tpsSweep: TpsSweepState = TpsSweepState(),
     val batteryTest: BatteryTestState = BatteryTestState(),
     val coolingTracker: CoolingFanTrackerState = CoolingFanTrackerState(),
-    val freezeFrame: FreezeFrameSnapshot = FreezeFrameSnapshot()
+    val freezeFrame: FreezeFrameSnapshot = FreezeFrameSnapshot(),
+    val supportedPids: Set<Int> = emptySet(),
+    val pidsDetected: Boolean = false,
+    val pendingDtcCodes: List<DtcCode> = emptyList(),
+    val permanentDtcCodes: List<DtcCode> = emptyList(),
+    val readiness: ReadinessInfo = ReadinessInfo(),
+    val vehicleInfo: VehicleInfo = VehicleInfo(),
+    val trimWatch: TrimWatchState = TrimWatchState(),
+    val accelTimer: ObdAccelTimerState = ObdAccelTimerState()
 )

@@ -112,11 +112,14 @@ object ObdProtocols {
         }
     }
 
-    /** Parses OBD-II Mode 03 response bytes into standardized DTC codes. */
-    fun parseDtcResponse(raw: String): List<DtcCode> {
+    /** Parses OBD-II Mode 03 (0x43), Mode 07 Pending (0x47), or Mode 0A Permanent (0x4A) DTCs. */
+    fun parseDtcResponse(raw: String): List<DtcCode> = parseDtcResponseForMode(raw, 0x43)
+
+    fun parseDtcResponseForMode(raw: String, responseHeader: Int): List<DtcCode> {
         val bytes = parseHexResponse(raw)
-        if (bytes.isEmpty() || bytes[0] != 0x43) return emptyList()
-        val data = bytes.drop(1)
+        val headerIdx = bytes.indexOf(responseHeader)
+        if (headerIdx < 0) return emptyList()
+        val data = bytes.drop(headerIdx + 1)
         val result = mutableListOf<DtcCode>()
         var i = 0
         while (i + 1 < data.size) {
@@ -133,7 +136,80 @@ object ObdProtocols {
             result.add(lookupDtc(code))
             i += 2
         }
-        return result
+        return result.distinctBy { it.code }
+    }
+
+    /** Decodes Mode 01 supported PID bitmask responses (0100, 0120, 0140) into integer PID IDs. */
+    fun parseSupportedPids(raw: String): Set<Int> {
+        val bytes = parseHexResponse(raw)
+        if (bytes.size < 6 || bytes[0] != 0x41) return emptySet()
+        val basePid = bytes[1]
+        if (basePid != 0x00 && basePid != 0x20 && basePid != 0x40) return emptySet()
+        val supported = mutableSetOf<Int>()
+        for (byteIndex in 0 until 4) {
+            val value = bytes[2 + byteIndex]
+            for (bit in 0 until 8) {
+                if ((value and (1 shl (7 - bit))) != 0) {
+                    supported.add(basePid + (byteIndex * 8) + bit + 1)
+                }
+            }
+        }
+        return supported
+    }
+
+    /** Decodes Mode 01 PID 01 (Monitor status since DTCs cleared). */
+    fun parseReadiness0101(current: ReadinessInfo, raw: String): ReadinessInfo {
+        val bytes = parseHexResponse(raw)
+        if (bytes.size < 6 || bytes[0] != 0x41 || bytes[1] != 0x01) return current
+        val a = bytes[2]
+        val b = bytes[3]
+        val c = bytes[4]
+        val d = bytes[5]
+        val milOn = (a and 0x80) != 0
+        val dtcCount = a and 0x7F
+        // Byte B: bit0..2 supported, bit4..6 incomplete (1 = NOT complete)
+        val misfireReady = if ((b and 0x01) != 0) (b and 0x10) == 0 else null
+        val fuelReady = if ((b and 0x02) != 0) (b and 0x20) == 0 else null
+        val componentsReady = if ((b and 0x04) != 0) (b and 0x40) == 0 else null
+        // Byte C supported, Byte D incomplete (spark ignition)
+        val catalystReady = if ((c and 0x01) != 0) (d and 0x01) == 0 else null
+        val o2Ready = if ((c and 0x20) != 0) (d and 0x20) == 0 else null
+        return current.copy(
+            milOn = milOn,
+            dtcCount = dtcCount,
+            misfireReady = misfireReady,
+            fuelReady = fuelReady,
+            componentsReady = componentsReady,
+            catalystReady = catalystReady,
+            o2Ready = o2Ready,
+            checkedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    /** Decodes Mode 01 PID 21 (distance with MIL on) and PID 31 (distance since DTC cleared). */
+    fun applyDistance0121Or0131(current: ReadinessInfo, raw: String): ReadinessInfo {
+        val bytes = parseHexResponse(raw)
+        if (bytes.size < 4 || bytes[0] != 0x41) return current
+        val km = (bytes[2] * 256) + bytes[3]
+        return when (bytes[1]) {
+            0x21 -> current.copy(distanceWithMilKm = km, checkedAtMs = System.currentTimeMillis())
+            0x31 -> current.copy(distanceSinceClearKm = km, checkedAtMs = System.currentTimeMillis())
+            else -> current
+        }
+    }
+
+    /** Extracts printable ASCII from ELM327 Mode 09 multi-frame responses (e.g., 0902 VIN, 0904 CalID). */
+    fun parseMode09Ascii(raw: String, expectedPid: Int): String? {
+        val bytes = parseHexResponse(raw)
+        if (bytes.size < 4) return null
+        val idx = bytes.indices.firstOrNull { i ->
+            i + 1 < bytes.size && bytes[i] == 0x49 && bytes[i + 1] == expectedPid
+        } ?: return null
+        val payload = bytes.drop(idx + 3) // skip 49, pid, frame/count byte
+        val chars = payload.mapNotNull { b ->
+            if (b in 0x20..0x7E) b.toChar() else null
+        }.joinToString("").trim()
+        return chars.takeIf { it.length >= 4 }
     }
 
     fun lookupDtc(code: String): DtcCode = DTC_DICTIONARY[code] ?: DtcCode(
@@ -194,6 +270,20 @@ object ObdProtocols {
             appendLine("• RPM: ${ff.rpm ?: "—"} | TPS: ${ff.tpsPct?.let { String.format("%.1f%%", it) } ?: "—"} | ECT: ${ff.ectC?.let { String.format("%.0f°C", it) } ?: "—"} | MAP: ${ff.mapKpa ?: "—"} kPa | STFT: ${ff.stftPct?.let { String.format("%+.1f%%", it) } ?: "—"} | Speed: ${ff.speedKmh ?: "—"} km/h")
             appendLine()
         }
+        if (session.vehicleInfo.hasData) {
+            appendLine("[ข้อมูลกล่อง ECU (Mode 09)]")
+            session.vehicleInfo.vin?.let { appendLine("• VIN: $it") }
+            session.vehicleInfo.calibrationId?.let { appendLine("• Cal ID: $it") }
+            appendLine()
+        }
+        if (session.readiness.hasData) {
+            val r = session.readiness
+            appendLine("[สถานะเช็ครถมือสอง (0101 / 0131)]")
+            appendLine("• สถานะ: ${r.verdictTh}")
+            r.distanceSinceClearKm?.let { appendLine("• วิ่งหลังลบโค้ดล่าสุด: $it กม.") }
+            r.distanceWithMilKm?.let { appendLine("• วิ่งขณะไฟโชว์: $it กม.") }
+            appendLine()
+        }
         appendLine("[โค้ดผิดปกติ DTC (${session.dtcCodes.size})]")
         if (session.dtcCodes.isEmpty()) {
             appendLine("• ไม่พบโค้ดผิดปกติ")
@@ -202,6 +292,14 @@ object ObdProtocols {
                 appendLine("• ${dtc.code}${dtc.milBlink?.let { " ($it)" } ?: ""} — ${dtc.titleTh}")
                 appendLine("  แนวทางเช็ค: ${dtc.causeHintTh}")
             }
+        }
+        if (session.pendingDtcCodes.isNotEmpty()) {
+            appendLine("[โค้ดกำลังจะเกิด Pending Mode 07 (${session.pendingDtcCodes.size})]")
+            session.pendingDtcCodes.forEach { appendLine("• ${it.code} — ${it.titleTh}") }
+        }
+        if (session.permanentDtcCodes.isNotEmpty()) {
+            appendLine("[โค้ดถาวร Permanent Mode 0A (${session.permanentDtcCodes.size})]")
+            session.permanentDtcCodes.forEach { appendLine("• ${it.code} — ${it.titleTh}") }
         }
     }
 
